@@ -4,8 +4,8 @@ import { approvalHash, type AiApproval } from '../ai/content-approval';
 import { PrismaService } from '../database/prisma.service';
 import { platformContract } from '../platforms/platform-contract';
 import { checkPostLength, postLengthMessage } from '../platforms/post-length';
-import type { PostTextInput } from '../platforms/post-text';
-import { aiApprovalProblem, withAiApprovalCurrent } from './ai-approval-gate';
+import { reviewFooter, type PostTextInput } from '../platforms/post-text';
+import { aiApprovalProblem, withAiApprovalCurrent, type ApprovalVariant } from './ai-approval-gate';
 import { VariantApprovalService } from './variant-approval.service';
 import { previewRoute, variantPreview, type PreviewRoute } from './variant-preview';
 import { CreateContentVariantDto } from './dto/create-content-variant.dto';
@@ -22,8 +22,22 @@ function assertFitsPlatform(platformSlug: string, post: PostTextInput, canonical
 
 const variantInclude = {
   platform: { select: { slug: true, name: true } },
-  content: { select: { id: true, title: true } },
+  content: { select: { id: true, title: true, canonicalUrl: true } },
 } satisfies Prisma.ContentVariantInclude;
+
+type ReviewVariant = ApprovalVariant & { platform?: { slug: string } | null; content?: { canonicalUrl?: string | null } | null };
+
+/**
+ * API shape for review: whether the AI approval matches the text, and the
+ * company footer the post ends with when published (null when it gets none),
+ * so the reviewer sees it under the text without it being part of the draft.
+ */
+function forReview<T extends ReviewVariant>(variant: T): T & { aiApprovalCurrent: boolean; footer: string | null } {
+  const slug = variant.platform?.slug;
+  const post = { title: variant.title ?? null, body: variant.body, hashtags: [...(variant.hashtags ?? [])] };
+  const footer = slug ? reviewFooter(post, platformContract(slug, { sourceText: variant.body }), variant.content?.canonicalUrl) : null;
+  return { ...withAiApprovalCurrent(variant), footer };
+}
 
 @Injectable()
 export class ContentVariantsService {
@@ -79,7 +93,7 @@ export class ContentVariantsService {
       });
     });
     if (approval) this.approvals.launch(ownerId, created.id, approval);
-    return withAiApprovalCurrent(created);
+    return forReview(created);
   }
 
   async list(ownerId: string, contentId?: string) {
@@ -89,7 +103,7 @@ export class ContentVariantsService {
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
-    return variants.map(withAiApprovalCurrent);
+    return variants.map(forReview);
   }
 
   async updateUnreferenced(
@@ -116,7 +130,7 @@ export class ContentVariantsService {
     }
     const variant = await this.prisma.contentVariant.findUniqueOrThrow({ where: { id }, include: variantInclude });
     if (approval) this.approvals.launch(ownerId, id, approval);
-    return withAiApprovalCurrent(variant);
+    return forReview(variant);
   }
 
   /**

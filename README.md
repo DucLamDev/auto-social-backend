@@ -130,6 +130,9 @@ khi AI viết, khi duyệt, khi sửa, khi giao bài cho tiện ích và trong c
 - Ngân sách ký tự trong lời nhắc AI đã trừ footer; AI được dặn không tự viết thông tin liên hệ (hay link website, với
   dòng ngắn) vào bài. Bài đã có hotline hoặc email (khối đầy đủ), hay đã có link vpsttt.com (dòng ngắn) thì không thêm
   lần nữa. Bài không còn chỗ thì bỏ footer chứ không cắt chữ hay vượt giới hạn.
+- Footer không nằm trong chữ bài. Từ 1.38.0, `GET /api/v1/content-variants` trả thêm `footer`: đúng các dòng bài sẽ nhận
+  khi đăng, dạng chữ thường, hoặc `null` (diễn đàn, cộng đồng, trang lập trình viên, bài hết chỗ). Trang Content đợi duyệt
+  hiện nó dưới nội dung để người duyệt thấy bài đầy đủ.
 
 **Quy trình 3 vai AI (từ backend 1.24.0).** Mỗi bài qua ba vai AI, đều có thể là model của key VPSTTT AI
 (`gpt:`, `claude:haiku`, `claude:sonnet`, `claude:opus`):
