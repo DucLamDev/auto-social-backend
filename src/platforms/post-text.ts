@@ -123,7 +123,18 @@ export function postFooter(input: PostTextInput, contract: PlatformContract, can
   return renderParts(input, contract, canonicalUrl).footer;
 }
 
-function renderParts(input: PostTextInput, contract: PlatformContract, canonicalUrl?: string | null): { title: string; text: string; footer: string } {
+/**
+ * The footer a reviewer reads under a waiting post: the lines it will end with
+ * when published, as plain text (an HTML field gets the same lines as one linked
+ * paragraph). null when the destination takes none or the post has no room for it.
+ */
+export function reviewFooter(input: PostTextInput, contract: PlatformContract, canonicalUrl?: string | null): string | null {
+  const { footer, language } = renderParts(input, contract, canonicalUrl);
+  const kind = footerKind(contract, language);
+  return footer && kind ? brandFooter('plain', kind) : null;
+}
+
+function renderParts(input: PostTextInput, contract: PlatformContract, canonicalUrl?: string | null): { title: string; text: string; footer: string; language: AudienceLanguage } {
   const body = contract.format === 'plain' ? markdownToPlain(input.body) : input.body.trim();
   const rawTitle = input.title?.trim() || (contract.titleRequired ? firstLine(body) : '');
   const cleanTitle = contract.format === 'plain' ? markdownToPlain(rawTitle) : rawTitle;
@@ -139,7 +150,7 @@ function renderParts(input: PostTextInput, contract: PlatformContract, canonical
     const withTags = missing.length ? `${text}\n\n${missing.map((tag) => `#${tag}`).join(' ')}` : text;
     if (!contract.maxChars || countChars(withTags, contract.counting) <= contract.maxChars) text = withTags;
   }
-  return { title, text, footer: footerFor(text, input, contract, language, contract.format) };
+  return { title, text, footer: footerFor(text, input, contract, language, contract.format), language };
 }
 
 /** Connectors whose content field is HTML, whatever format the AI was asked to write. */

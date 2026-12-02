@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { ContentStatus, VariantStatus } from '@prisma/client';
 import { approvalHash } from '../ai/content-approval';
 import { PrismaService } from '../database/prisma.service';
+import { BRAND_FOOTER_LINES, BRAND_SHORT_LINE } from '../platforms/brand-footer';
 import { ContentVariantsService } from './content-variants.service';
 import type { VariantApprovalService } from './variant-approval.service';
 
@@ -39,8 +40,8 @@ describe('ContentVariantsService immutability', () => {
       title: '  Manual title  ',
       body: '  Markdown body  ',
       hashtags: ['#NodeJS', ' nodejs ', '', 'NestJS'],
-    // Responses carry whether the stored AI approval matches the text (none here).
-    })).resolves.toEqual({ ...created, aiApprovalCurrent: false });
+    // Responses carry whether the stored AI approval matches the text (none here) and the company footer (none without a platform).
+    })).resolves.toEqual({ ...created, aiApprovalCurrent: false, footer: null });
 
     expect(transaction.content.findFirstOrThrow).toHaveBeenCalledWith({
       where: { id: 'content-1', ownerId: 'owner-1' },
@@ -114,7 +115,7 @@ describe('ContentVariantsService immutability', () => {
       'owner-1',
       'variant-1',
       { body: 'Updated' },
-    )).resolves.toEqual({ ...variant, aiApprovalCurrent: false });
+    )).resolves.toEqual({ ...variant, aiApprovalCurrent: false, footer: null });
   });
 
   describe('posts over the character limit', () => {
@@ -256,5 +257,29 @@ describe('ContentVariantsService and the final AI approver', () => {
     expect(createInput?.data).toMatchObject({ status: VariantStatus.GENERATED, aiApproval: running });
     expect(approvals.launch).toHaveBeenCalledWith('owner-1', 'variant-9', running);
     expect(created).toMatchObject({ id: 'variant-9', aiApprovalCurrent: false });
+  });
+});
+
+describe('ContentVariantsService posts waiting for review', () => {
+  it('shows the company footer each post ends with when published: the block, the website line, or none', async () => {
+    const vi = 'Mình vừa chuyển website sang máy chủ mới và thời gian tải trang giảm hẳn, chia sẻ lại các bước đã làm.';
+    const variant = (id: string, slug: string, body: string) => ({ id, title: null, body, hashtags: [], aiApproval: null,
+      platform: { slug, name: slug }, content: { id: 'content-1', title: 'T', canonicalUrl: null } });
+    const findMany = jest.fn().mockResolvedValue([
+      variant('blogger', 'blogger', vi),
+      // An HTML field still shows the reviewer plain lines.
+      variant('wordpress', 'wordpress', `<p>${vi}</p>`),
+      variant('mastodon', 'mastodon', vi),
+      variant('forum', 'opennebula-community', 'Controlled egress for OpenNebula VMs with a Squid allowlist and proxy settings.'),
+      // 290 of Bluesky's 300 characters: no room for the 22-character website line.
+      variant('bluesky-full', 'bluesky', `${vi} ${'a'.repeat(289 - [...vi].length)}`),
+    ]);
+    const list = await new ContentVariantsService({ contentVariant: { findMany } } as unknown as PrismaService, approverOff).list('owner-1', 'content-1');
+    expect(Object.fromEntries(list.map((item) => [item.id, item.footer]))).toEqual({
+      blogger: BRAND_FOOTER_LINES.join('\n'), wordpress: BRAND_FOOTER_LINES.join('\n'), mastodon: BRAND_SHORT_LINE, forum: null, 'bluesky-full': null,
+    });
+    // The text itself is never changed: the footer is only shown.
+    expect(list[0]!.body).toBe(vi);
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ include: expect.objectContaining({ content: { select: { id: true, title: true, canonicalUrl: true } } }) as unknown }));
   });
 });

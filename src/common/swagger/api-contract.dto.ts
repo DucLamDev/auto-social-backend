@@ -190,6 +190,8 @@ export class ContentVariantContractDto {
   aiApproval?: Record<string, unknown> | null;
   @ApiPropertyOptional({ description: 'True when the stored aiApproval was given on the current title, body and hashtags; false after an edit or when there is none.' })
   aiApprovalCurrent?: boolean;
+  @ApiPropertyOptional({ type: String, nullable: true, description: 'Company footer the system adds at the end when this post is published (plain lines, read-only); null on forums, communities and developer sites, or when the post has no room for it.' })
+  footer?: string | null;
   @ApiProperty({ enum: VariantStatus }) status!: VariantStatus;
   @ApiProperty() version!: number;
   @ApiPropertyOptional({ type: PlatformNameContractDto }) platform?: PlatformNameContractDto;

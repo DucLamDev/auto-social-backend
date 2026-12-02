@@ -1,6 +1,17 @@
 # Nhật ký thay đổi
 Mỗi lần sửa (mỗi Pull Request): tăng VERSION (sửa lỗi → số cuối, tính năng → số giữa) và thêm đúng một mục mới ở đầu
 danh sách, theo mẫu bên dưới. Hàng chờ gộp tự đổi sang số kế tiếp khi hai nhánh cùng lấy một số.
+## 1.38.0 · 02/12/2026
+### Tính năng
+- Bài đợi duyệt cho biết footer công ty sẽ được gắn khi đăng (frontend 1.41.0)
+  - **Vì sao:** footer do hệ thống tự gắn lúc đăng, không nằm trong chữ bài, nên trang Content đợi duyệt không hiện; người
+    duyệt không biết bài nào sẽ có thông tin công ty.
+  - `GET /api/v1/content-variants` (và kết quả tạo / sửa bài) trả thêm `footer`: đúng các dòng bài sẽ nhận khi đăng, dạng
+    chữ thường. Kênh của công ty: khối liên hệ tiếng Việt / tiếng Anh, hoặc dòng `🌐 https://vpsttt.com` cho X, Bluesky,
+    Threads, Mastodon, Pixelfed. Diễn đàn, cộng đồng, trang lập trình viên, Product Hunt, hay bài đã gần hết giới hạn ký
+    tự thì `null`, như lúc đăng thật.
+  - Không sửa chữ bài nào, nên kết quả AI duyệt cuối của các bài đang chờ vẫn giữ nguyên.
+
 ## 1.37.0 · 23/11/2026
 ### Tính năng: kết nối chat VPSTTT (thông báo + duyệt bài trong chat)
 - Mô-đun mới `src/chat-integration`, mặc định **tắt**. Quản trị bật và nhập cấu hình ở Cài đặt → Kết nối chat. Cấu hình
