@@ -1,6 +1,26 @@
 # Nhật ký thay đổi
 Mỗi lần sửa (mỗi Pull Request): tăng VERSION (sửa lỗi → số cuối, tính năng → số giữa) và thêm đúng một mục mới ở đầu
 danh sách, theo mẫu bên dưới. Hàng chờ gộp tự đổi sang số kế tiếp khi hai nhánh cùng lấy một số.
+## 1.38.1 · 07/12/2026
+### Sửa lỗi
+- Tiện ích đăng nhập và tìm khung soạn đúng trên Vivaldi Social, Minds, Mastodon, Tumblr, Product Hunt, Daily.dev (tiện ích 1.20.1)
+  - **Vivaldi Social:** báo "Không lấy được thông tin đăng nhập…" vì máy chủ không đưa mật khẩu khi trang đăng nhập nằm
+    ở `login.vivaldi.net`. Nay máy chủ nhận các tên miền đăng nhập riêng của trang như phần Test đăng nhập vẫn làm
+    (cả MongoDB Community đăng nhập qua `account.mongodb.com`).
+  - **Minds:** trang chỉ nhận tên tài khoản ("Enter username, not email") mà tiện ích điền email. Nay với Minds, thông
+    tin đăng nhập là email thì điền tên tài khoản đã cấu hình.
+  - **Mastodon / Vivaldi Social (Mastodon 5.0):** đã đăng nhập nhưng tiện ích tưởng ô "Thêm cảnh báo nội dung…" của
+    khung soạn tút là ô tên đăng nhập ("Bước đăng nhập chưa được chấp nhận (identifier…)"). Nay tiện ích đọc tài khoản
+    đang đăng nhập từ dữ liệu khởi tạo của Mastodon, và ô chữ trong form soạn bài không bao giờ bị coi là ô đăng nhập.
+  - **Xác nhận nhầm tài khoản (Daily.dev, Product Hunt):** tiện ích từng coi là đúng tài khoản khi thấy link tới "URL hồ
+    sơ", kể cả khi đứng trên chính trang hồ sơ (các tab của trang luôn trỏ về đó) hoặc khi URL hồ sơ là trang đăng bài
+    (`/p/new`), dù Chrome đang đăng nhập tài khoản khác. Nay trên trang hồ sơ chỉ nút của chủ tài khoản (Sửa hồ sơ…) mới
+    xác nhận được, và link chỉ có giá trị khi URL hồ sơ chứa tên tài khoản. Sai tài khoản thì dừng, không đăng.
+  - **Tumblr:** khung soạn mới dạng khối không còn ô tiêu đề / nội dung cũ ("Không xác định được một khung soạn…"). Công
+    thức mới: tiêu đề vào khối tiêu đề, nội dung dán vào khối đoạn văn rồi kiểm trên mọi khối, bấm "Post now".
+  - **Product Hunt:** ô nội dung của form thread mới không có tên; nay nhận ô soạn nằm cùng form với ô tiêu đề.
+  - Công thức Tumblr / Product Hunt áp dụng ngay khi máy chủ cập nhật; phần đăng nhập cần nạp lại tiện ích 1.20.1.
+
 ## 1.38.0 · 02/12/2026
 ### Tính năng
 - Bài đợi duyệt cho biết footer công ty sẽ được gắn khi đăng (frontend 1.41.0)

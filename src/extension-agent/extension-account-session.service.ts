@@ -51,6 +51,18 @@ export const SITE_LOGIN_ORIGINS: Readonly<Record<string, readonly string[]>> = {
   'https://www.mongodb.com': ['https://account.mongodb.com'],
 };
 
+/** Sign-in forms that take the site username only (Minds: "Enter username, not email"). */
+const USERNAME_ONLY_LOGIN_ORIGINS: ReadonlySet<string> = new Set(['https://www.minds.com']);
+
+/**
+ * The name typed into the sign-in form: the stored login, except where the site
+ * refuses an email and the account's own username is known.
+ */
+export function loginName(page: URL, stored: unknown, expectedUsername: string): unknown {
+  const handle = expectedUsername.trim().replace(/^@/, '');
+  return USERNAME_ONLY_LOGIN_ORIGINS.has(page.origin) && typeof stored === 'string' && stored.includes('@') && handle ? handle : stored;
+}
+
 export function sessionOf(settings: unknown): ExtensionSession | undefined {
   const session = object(object(settings).extensionSession);
   if (typeof session.deviceId !== 'string' || typeof session.expectedUsername !== 'string') return undefined;
@@ -202,18 +214,20 @@ export class ExtensionAccountSessionService {
     if (!session || session.deviceId !== device.id || !session.autoLogin) throw new ForbiddenException('Automatic login is not enabled for this account and profile');
     let page: URL;
     try { page = new URL(dto.pageUrl); } catch { throw new BadRequestException('Invalid authentication URL'); }
-    const allowed = session.provider === 'google' ? page.origin === 'https://accounts.google.com' : page.origin === session.origin;
+    // The site's own sign-in origins count too (Vivaldi Social signs in on login.vivaldi.net), as for login checks.
+    const allowed = session.provider === 'google' ? page.origin === 'https://accounts.google.com' : [session.origin, ...(session.allowedOrigins ?? [])].includes(page.origin);
     if (!allowed || page.username || page.password || (page.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(page.hostname))) throw new ForbiddenException('Authentication origin does not match this account');
     // The extension stops the task as "sign-in required" on any refusal; nothing is released.
     if (isRegistrationPage(page)) throw new ForbiddenException('This page is a sign-up form, not a login form; sign in manually in this Chrome profile');
     if (dto.step === 'totp' && !session.autoTotp) throw new ForbiddenException('TOTP is not configured for this account');
     const secret = object((await this.credentials.resolve(job.platformAccountId)).extensionLogin);
-    if (dto.step === 'identifier') return { username: secret.username };
+    const username = loginName(page, secret.username, session.expectedUsername);
+    if (dto.step === 'identifier') return { username };
     const field = dto.step === 'password' ? 'extensionPasswordIssuedAt' : 'extensionTotpIssuedAt';
     const reserved = await this.prisma.publishJob.updateMany({ where: { id: jobId, extensionClaimDeviceId: device.id,
       status: PublishJobStatus.NEEDS_ACTION, lastErrorCode: null, [field]: null }, data: { [field]: new Date() } });
     if (!reserved.count) throw new BadRequestException('This login step was already attempted; check the account before retrying');
-    if (dto.step === 'password') return { username: secret.username, password: secret.password };
+    if (dto.step === 'password') return { username, password: secret.password };
     if (typeof secret.totpSecret !== 'string') throw new BadRequestException('TOTP is not configured');
     return freshTotp(secret.totpSecret);
   }

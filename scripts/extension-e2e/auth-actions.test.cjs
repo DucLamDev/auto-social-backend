@@ -611,6 +611,37 @@ test('on the configured profile page only owner controls count as the signed-in 
   } finally { await owner.close(); await visitor.close(); }
 });
 
+test('on the profile page its own tabs never prove the account, and a profile URL that does not name the account proves nothing', async () => {
+  // daily.dev/vpsttt seen while Chrome is signed in as someone else: tabs link back to the page, the visitor sees Follow.
+  const visitor = await pageAt('https://daily.dev/vpsttt', '<aside><a href="/someone-else">Profile</a></aside><main><nav><a href="/vpsttt">Posts</a><a href="/vpsttt/replies">Replies</a></nav><button>Follow</button></main>');
+  const daily = { ...job, targetOrigin: 'https://daily.dev', recipe: { engine: 'dailydev' }, auth: { ...job.auth, expectedUsername: 'vpsttt', profileUrl: 'https://daily.dev/vpsttt' } };
+  // Product Hunt configured with the composer as "profile": its sidebar link is shown to every account.
+  const composer = await pageAt('https://www.producthunt.com/p/new', '<aside><a href="/p/new">Start new thread</a></aside><main><input name="title"></main>');
+  const hunt = { ...job, targetOrigin: 'https://www.producthunt.com', recipe: { engine: 'producthunt' }, auth: { ...job.auth, expectedUsername: 'vpsttt_1', profileUrl: 'https://www.producthunt.com/p/new' } };
+  // Elsewhere, the signed-in user's own profile link in the navigation still proves the account.
+  const feed = await pageAt('https://daily.dev/squads/create', '<aside><a href="/vpsttt">Profile</a></aside><main><form id="smart_composer"></form></main>');
+  try {
+    assert.equal((await visitor.evaluate(accountAuthStep, { job: daily })).state, 'unknown');
+    assert.equal((await composer.evaluate(accountAuthStep, { job: hunt })).state, 'unknown');
+    assert.equal((await feed.evaluate(accountAuthStep, { job: daily })).state, 'authenticated');
+  } finally { await visitor.close(); await composer.close(); await feed.close(); }
+});
+
+test('Mastodon 5 reads the signed-in account from its boot data, and its content-warning field is not a login field', async () => {
+  const compose = '<form class="compose-form"><input type="text" placeholder="Thêm cảnh báo nội dung..."><textarea placeholder="Bạn muốn nói gì?"></textarea><button>Đăng</button></form>';
+  const state = me => `<script id="initial-state" type="application/json">${JSON.stringify({ meta: { me: '7', domain: 'mastodon.social', version: '5.0.0' }, accounts: { 7: { id: '7', username: me, acct: me } } })}</script>`;
+  const mastodon = { ...job, targetOrigin: 'https://mastodon.social', openUrl: 'https://mastodon.social/publish', recipe: { engine: 'mastodon' }, auth: { ...job.auth, expectedUsername: 'vpsttt', profileUrl: 'https://mastodon.social/@vpsttt' } };
+  const own = await pageAt('https://mastodon.social/publish', `${state('vpsttt')}${compose}`);
+  const other = await pageAt('https://mastodon.social/publish', `${state('someone')}${compose}`);
+  const unread = await pageAt('https://mastodon.social/publish', compose);
+  try {
+    assert.equal((await own.evaluate(accountAuthStep, { job: mastodon })).state, 'authenticated');
+    assert.deepEqual(await other.evaluate(accountAuthStep, { job: mastodon }).then(result => [result.state, result.detectedUsername]), ['mismatch', 'someone']);
+    // Without boot data, the compose form is still not taken for a sign-in form.
+    assert.notEqual((await unread.evaluate(accountAuthStep, { job: mastodon })).state, 'identifier');
+  } finally { await own.close(); await other.close(); await unread.close(); }
+});
+
 test('a signed-in dashboard search box is not mistaken for a login field (Tumblr in French)', async () => {
   const page = await pageAt('https://www.tumblr.com/dashboard', '<header><form role="search"><input type="text" placeholder="Chercher sur Tumblr"></form></header><nav role="navigation"><button aria-expanded="false">Compte</button></nav><main>Pour vous</main>');
   const scoped = { ...job, targetOrigin: 'https://www.tumblr.com', recipe: { engine: 'tumblr' }, auth: { ...job.auth, expectedUsername: 'vpsttt', profileUrl: 'https://www.tumblr.com/vpsttt' } };

@@ -34,6 +34,33 @@ test('Mastodon redesigned Vietnamese composer is filled and submitted exactly on
   } finally { await page.close(); }
 });
 
+test('Tumblr block editor: title in its heading block, the text split into paragraph blocks, then Post now once', async () => {
+  const page = await browser.newPage();
+  try {
+    // The 12/2026 composer, as the extension saw it: Gutenberg blocks in a dialog, a "Post now" button without a label.
+    await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<div id="glass-container" role="dialog">
+      <div data-testid="gutenberg-editor" role="textbox"><h1 contenteditable="true" aria-label="Block: Heading"></h1>
+        <div class="blocks"><p contenteditable="true" aria-label="Empty block; start writing or type forward slash to choose a block"></p></div></div>
+      <textarea aria-label="Tags editor"></textarea><button id="post">Post now</button></div>
+      <script>
+        // Like Gutenberg: a pasted text becomes one paragraph block per paragraph.
+        document.querySelector('.blocks p').addEventListener('paste', event => {
+          event.preventDefault();
+          const parts = [...new DOMParser().parseFromString(event.clipboardData.getData('text/html'), 'text/html').body.children].map(node => node.textContent);
+          document.querySelector('.blocks').innerHTML = parts.map(text => '<p contenteditable="true" aria-label="Block: Paragraph">' + text + '</p>').join('');
+        });
+        window.submits = 0; document.querySelector('#post').onclick = () => window.submits++;
+      </script>` }));
+    await page.goto('https://www.tumblr.com/new/text');
+    const post = { title: 'IPv4 chạy, IPv6 lỗi', body: 'Đoạn thứ nhất về IPv6.\n\nĐoạn thứ hai: kiểm tra bản ghi AAAA.', bodyHtml: '<p>Đoạn thứ nhất về IPv6.</p><p>Đoạn thứ hai: kiểm tra bản ghi AAAA.</p>' };
+    const result = await page.evaluate(fill, { targetOrigin: 'https://www.tumblr.com', openUrl: page.url(), autoSubmit: true, recipe: EXTENSION_RECIPES.tumblr, post });
+    assert.equal(result.status, 'submitted');
+    assert.equal(await page.locator('h1').innerText(), post.title);
+    assert.deepEqual(await page.locator('.blocks p').allInnerTexts(), ['Đoạn thứ nhất về IPv6.', 'Đoạn thứ hai: kiểm tra bản ghi AAAA.']);
+    assert.equal(await page.evaluate(() => window.submits), 1);
+  } finally { await page.close(); }
+});
+
 test('DEV suspended account is reported without trying an editor or submitting', async () => {
   const page = await browser.newPage();
   try {

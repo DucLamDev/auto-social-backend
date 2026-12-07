@@ -1,5 +1,17 @@
 # Tự đăng bài từ web bằng tiện ích Chrome
 
+## Backend 1.38.1 / tiện ích 1.20.1: đăng nhập Vivaldi, Minds, Mastodon 5; xác nhận đúng tài khoản; Tumblr, Product Hunt
+
+- `authStep` (bài đăng) nhận cả `allowedOrigins` của phiên như lượt Test (`login.vivaldi.net`, `account.mongodb.com`).
+  `loginName`: trang chỉ nhận tên tài khoản (`https://www.minds.com`) được điền `expectedUsername` thay cho email.
+- `accountAuthStep` (Mastodon): đọc tài khoản đang đăng nhập từ `#initial-state` (`meta.me` → `accounts[me].username`).
+  Ô một dòng trong form có `textarea` / ô soạn nhiều định dạng (ô cảnh báo nội dung của Mastodon) không phải ô đăng nhập.
+- Link tới URL hồ sơ chỉ xác nhận tài khoản khi URL đó chứa tên tài khoản, và không tính khi đang ở chính trang hồ sơ (ở
+  đó chỉ nút của chủ tài khoản như "Edit profile" mới tính).
+- Tumblr (khung soạn Gutenberg): tiêu đề `[data-testid="gutenberg-editor"] h1[contenteditable]`, nội dung dán vào khối
+  `p[contenteditable]`, bước kiểm đọc mọi khối trừ tiêu đề. Product Hunt: nội dung `form:has(input[name="title"])
+  [contenteditable="true"][role="textbox"]`.
+
 ## Backend 1.36.0 / tiện ích 1.20.0: ảnh trong bài Discourse
 
 - Công thức `discourse` có `optionalMedia: 'image'`: bài cho diễn đàn Discourse được lên kế hoạch ảnh (khổ ngang, kiểu

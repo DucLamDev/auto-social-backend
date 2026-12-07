@@ -2,7 +2,7 @@ import { CredentialStatus } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { CredentialsService } from '../credentials/credentials.service';
 import { CredentialEncryptionService } from '../credentials/credential-encryption.service';
-import { deviceCanRunAccount, ExtensionAccountSessionService, isRegistrationPage, sessionOf } from './extension-account-session.service';
+import { deviceCanRunAccount, ExtensionAccountSessionService, isRegistrationPage, loginName, sessionOf } from './extension-account-session.service';
 import { ExtensionSessionDto } from './extension-agent.dto';
 
 const base = { delivery: 'extension', extensionEngine: 'discourse', extensionTargetUrl: 'https://forum.test/new-topic', extensionAutoSubmit: true };
@@ -141,6 +141,22 @@ describe('Chrome account sessions', () => {
       await expect(service.authStep({ ...device, id: 'chrome-b' }, 'job-a', { step: 'password', pageUrl: 'https://forum.test/login' })).rejects.toThrow('claimed by this Chrome');
       expect(sessionOf({})).toBeUndefined();
     } finally { jest.useRealTimers(); }
+  });
+
+  it('gives the password on the site\'s own sign-in origin (Vivaldi Social on login.vivaldi.net), and the username where an email is refused (Minds)', async () => {
+    const { service, prisma } = setup();
+    const vivaldi = { ...input, expectedUsername: 'vpsttt', origin: 'https://social.vivaldi.net' };
+    prisma.publishJob.findFirst.mockResolvedValue({ platformAccountId: 'account-a', platformAccount: { settings: { ...base, extensionSession: vivaldi } } });
+    await expect(service.authStep(device, 'job-a', { step: 'password', pageUrl: 'https://login.vivaldi.net/authenticationendpoint/login.do' }))
+      .resolves.toEqual({ username: input.loginUsername, password: input.password });
+    await expect(service.authStep(device, 'job-a', { step: 'password', pageUrl: 'https://evil.test/login' })).rejects.toThrow('origin');
+
+    const minds = { ...input, expectedUsername: '@vpsttt', origin: 'https://www.minds.com' };
+    prisma.publishJob.findFirst.mockResolvedValue({ platformAccountId: 'account-a', platformAccount: { settings: { ...base, extensionSession: minds } } });
+    await expect(service.authStep(device, 'job-a', { step: 'identifier', pageUrl: 'https://www.minds.com/vpsttt/' })).resolves.toEqual({ username: 'vpsttt' });
+    await expect(service.authStep(device, 'job-a', { step: 'password', pageUrl: 'https://www.minds.com/login' })).resolves.toEqual({ username: 'vpsttt', password: input.password });
+    // Elsewhere the stored login (an email) is typed as it is.
+    expect(loginName(new URL('https://forum.test/login'), 'alice@example.test', 'alice')).toBe('alice@example.test');
   });
 
   it('never releases a Google password to the social destination', async () => {

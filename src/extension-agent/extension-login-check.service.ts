@@ -5,7 +5,7 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { CredentialsService } from '../credentials/credentials.service';
 import { freshTotp } from '../auth/totp-provider';
-import { isRegistrationPage, movedUrl, object, sessionOf, sessionScope } from './extension-account-session.service';
+import { isRegistrationPage, loginName, movedUrl, object, sessionOf, sessionScope } from './extension-account-session.service';
 import type { AuthenticatedDevice } from './extension-agent.service';
 import { ExtensionAuthStepDto } from './extension-agent.dto';
 import { extensionFlowAudit } from '../connectors/extension/extension-flow-audit';
@@ -149,11 +149,12 @@ export class ExtensionLoginCheckService {
     const stored = await this.credentials.resolve(check.platformAccountId);
     const secret = !check.method || check.method === 'configured' ? object(stored.extensionLogin) : object(object(stored.extensionLoginMethods)[check.method]);
     if (typeof secret.username !== 'string' || secret.username !== auth.loginUsername) throw new BadRequestException('Login method has no matching credential');
-    if (dto.step === 'identifier') return { username: secret.username };
+    const username = loginName(url, secret.username, auth.expectedUsername);
+    if (dto.step === 'identifier') return { username };
     const field = dto.step === 'password' ? 'passwordIssuedAt' : 'totpIssuedAt';
     const reserved = await this.prisma.extensionLoginCheck.updateMany({ where: { id, deviceId: device.id, status: 'RUNNING', [field]: null }, data: { [field]: new Date() } });
     if (!reserved.count) throw new BadRequestException('Login step already attempted');
-    if (dto.step === 'password') return { username: secret.username, password: secret.password };
+    if (dto.step === 'password') return { username, password: secret.password };
     if (typeof secret.totpSecret !== 'string') throw new BadRequestException('No TOTP configured');
     return freshTotp(secret.totpSecret);
   }
