@@ -45,6 +45,55 @@ test('Mastodon puts the image in the hidden upload input, waits for the upload, 
   await page.close();
 });
 
+// Mastodon 5.0 (Vivaldi Social too): generated class names, and the compose form is itself a dialog.
+// The attached image is the server's preview (…/media_attachments/…, like the timeline's images
+// outside the form); its "ALT" button opens the description dialog ("Xong"); Publish asks
+// "Thêm văn bản thay thế?" ("Đăng luôn") for an image without description.
+const mastodon5Html = '<div class="modal-root"></div><article><img style="width:40px;height:40px" src="https://files.mastodon.social/media_attachments/files/9/small/other.png"></article>'
+  + '<form role="dialog" class="_root_1a"><textarea id="composer-text"></textarea><div class="_attachments_2b"></div><label><input type="file" accept="image/*" style="display:none"></label><button type="submit">Đăng</button></form>';
+function mastodon5() {
+  window.posted = [];
+  const form = document.querySelector('form');
+  const modal = html => { document.querySelector('.modal-root').innerHTML = html ? `<div role="dialog" class="modal-root__container">${html}</div>` : ''; };
+  form.querySelector('input[type=file]').onchange = event => {
+    window.attached = event.target.files[0]?.name;
+    setTimeout(() => {
+      form.querySelector('._attachments_2b').innerHTML = '<div class="_image_3c"><img style="width:80px;height:60px" src="https://files.mastodon.social/media_attachments/files/1/small/photo.png">'
+        + '<button type="button" class="_alt_4d"><svg></svg><span class="_label_5e"><span aria-hidden="true">ALT</span></span></button></div>';
+      form.querySelector('._alt_4d').onclick = () => {
+        modal('<div class="modal-root__modal dialog-modal"><div class="dialog-modal__header"><button type="button" id="done">Xong</button><h1>Chỉnh sửa văn bản thay thế</h1><button type="button">Hủy bỏ</button></div>'
+          + '<div class="dialog-modal__content"><form class="dialog-modal__content__form"><textarea id="description"></textarea></form></div></div>');
+        document.querySelector('#done').onclick = () => { window.description = document.querySelector('#description').value; setTimeout(() => modal(''), 200); };
+      };
+    }, 300);
+  };
+  const publish = () => window.posted.push({ text: form.querySelector('textarea').value, description: window.description ?? null });
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (window.description) return publish();
+    modal('<div class="modal-root__modal confirmation-modal"><h1>Thêm văn bản thay thế?</h1><button type="button">Thêm văn bản thay thế</button><button type="button" id="anyway">Đăng luôn</button></div>');
+    document.querySelector('#anyway').onclick = () => { modal(''); publish(); };
+  };
+}
+
+test('Mastodon 5 sees the uploaded preview in its compose form, saves the image description in the ALT dialog, then posts once', async () => {
+  const page = await pageAt('https://mastodon.social/publish', mastodon5Html, mastodon5);
+  try {
+    const result = await page.evaluate(fill, job('mastodon', 'https://mastodon.social', page.url()));
+    assert.equal(result.status, 'submitted', JSON.stringify(result));
+    assert.deepEqual(await page.evaluate(() => [window.attached, window.posted]), ['photo.png', [{ text: post.body, description: image.altText }]]);
+  } finally { await page.close(); }
+});
+
+test('Mastodon 5 posts an image without description through "Đăng luôn"', async () => {
+  const page = await pageAt('https://social.vivaldi.net/home', mastodon5Html, mastodon5);
+  try {
+    const result = await page.evaluate(fill, job('mastodon', 'https://social.vivaldi.net', page.url(), { job: { attachments: [{ ...image, altText: '' }] } }));
+    assert.equal(result.status, 'submitted', JSON.stringify(result));
+    assert.deepEqual(await page.evaluate(() => window.posted), [{ text: post.body, description: null }]);
+  } finally { await page.close(); }
+});
+
 test('Bluesky receives the image as a paste into its editor', async () => {
   const page = await pageAt('https://bsky.app/intent/compose',
     '<div role="dialog"><div data-testid="composerTextInput" contenteditable="true"></div><button data-testid="composerPublishBtn">Post</button></div>',

@@ -223,6 +223,24 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
         if (typeof account?.username === 'string' && account.username) identity = account.username;
       } catch { /* Navigation markers below */ }
     }
+    if (job.recipe.engine === 'tumblr' && !identity) {
+      // The post form names the blog it posts to ("Select a blog. Current selection is vpsttt"); it
+      // renders a moment after the page. Elsewhere the open Account menu of the navigation lists
+      // the account's own blogs (/blog/<name>/…): the configured blog among them is this account.
+      const picker = () => { const found = all('button[aria-label^="Select a blog" i]').filter(visible); return found.length === 1 ? found[0] : null; };
+      let node = picker();
+      for (let tries = 0; !node && /^\/new(?:\/|$)/.test(location.pathname) && tries < 15; tries++) {
+        await new Promise(resolve => setTimeout(resolve, 200));
+        node = picker();
+      }
+      const selected = node ? /current selection is\s+(.+)$/i.exec(node.getAttribute('aria-label') ?? '')?.[1] || node.innerText : '';
+      if (selected?.trim()) identity = selected.trim();
+      else {
+        const blogs = [...new Set(all('nav a[href], [role="navigation"] a[href]').filter(link => visible(link) && link.origin === location.origin && !link.closest('article, aside'))
+          .map(link => /^\/blog\/(?!view\/)([^/?#]+)/.exec(link.pathname)?.[1]).filter(Boolean).map(name => { try { return decodeURIComponent(name); } catch { return name; } }))];
+        identity = blogs.find(name => sameIdentity(name)) ?? (blogs.length === 1 ? blogs[0] : undefined);
+      }
+    }
     if (job.recipe.engine === 'zendesk' && !identity) {
       // Zendesk Help Center names the signed-in user (id null for anonymous visitors).
       try {
@@ -374,6 +392,14 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
     if (job.recipe.engine === 'devto') {
       const menu = one(['header button[aria-label="Navigation menu"]']);
       if (menu && menu.getAttribute('aria-expanded') !== 'true') {
+        if (action === 'accountMenu') { menu.click(); return response('submitted'); }
+        return response('accountMenu');
+      }
+    }
+    if (job.recipe.engine === 'tumblr') {
+      // Dashboard and blog pages: the account's blogs show once the Account menu is open.
+      const menu = one(['#account_button[aria-expanded="false"]']);
+      if (menu) {
         if (action === 'accountMenu') { menu.click(); return response('submitted'); }
         return response('accountMenu');
       }

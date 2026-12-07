@@ -1,5 +1,18 @@
 # Tự đăng bài từ web bằng tiện ích Chrome
 
+## Backend 1.38.2 / tiện ích 1.20.2: ảnh Mastodon 5, forum Product Hunt, tài khoản Tumblr
+
+- Mastodon 5.0 (cả Vivaldi Social): ảnh đã gắn là `form img[src*="/media_attachments/"]` (ảnh của dòng thời gian nằm
+  ngoài form). Công thức mới có `mediaAltOpenerLabels` (nút "ALT" mở hộp mô tả ảnh `textarea#description`),
+  `mediaAltDoneLabels` ("Done" / "Xong") và `publishAnywayLabels` ("Post anyway" / "Đăng luôn": hộp hỏi "Thêm văn bản
+  thay thế?" khi ảnh chưa có mô tả). Form soạn của Mastodon 5 cũng là `role="dialog"`, nên hộp mô tả ảnh được tìm theo
+  chính ô mô tả, không theo hộp thoại đang mở. Hộp mô tả không đóng được thì dừng, chưa bấm Đăng.
+- Product Hunt: ô chọn forum là `input[placeholder="Select Forum"]` (vẫn nhận ô cũ "Search for a product"). Tên forum
+  khớp cả dạng "Self-Promotion", "self promotion" và "p/self-promotion".
+- Tumblr: `accountAuthStep` đọc blog đang chọn ở khung soạn (`button[aria-label^="Select a blog"]`, "Current selection
+  is …"; chờ tối đa 3 giây trên `/new/…`). Ở Dashboard: mở `#account_button[aria-expanded="false"]` (bước
+  `accountMenu`) rồi đọc các link `/blog/<tên>` trong thanh điều hướng; blog đã cấu hình có trong đó là đúng tài khoản.
+
 ## Backend 1.38.1 / tiện ích 1.20.1: đăng nhập Vivaldi, Minds, Mastodon 5; xác nhận đúng tài khoản; Tumblr, Product Hunt
 
 - `authStep` (bài đăng) nhận cả `allowedOrigins` của phiên như lượt Test (`login.vivaldi.net`, `account.mongodb.com`).
