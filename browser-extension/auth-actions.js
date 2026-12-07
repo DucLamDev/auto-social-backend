@@ -213,6 +213,16 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
       } catch { /* Session menu below */ }
       if (!identity) { const name = all('.SessionDropdown .username').find(visible); if (name && name.innerText.trim()) identity = name.innerText; }
     }
+    if (job.recipe.engine === 'mastodon' && !identity) {
+      // Mastodon (and Vivaldi Social) boots from a JSON payload naming the signed-in account (meta.me):
+      // the same in every version, while the navigation markup changed in 4.3 and 5.0.
+      try {
+        const state = JSON.parse(document.getElementById('initial-state')?.textContent || 'null');
+        const me = state?.meta?.me;
+        const account = me ? state?.accounts?.[me] : null;
+        if (typeof account?.username === 'string' && account.username) identity = account.username;
+      } catch { /* Navigation markers below */ }
+    }
     if (job.recipe.engine === 'zendesk' && !identity) {
       // Zendesk Help Center names the signed-in user (id null for anonymous visitors).
       try {
@@ -398,9 +408,14 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
     // link in the site navigation, or owner-only controls on the configured
     // profile page itself, prove which account this browser is using.
     if (auth.profileUrl) {
-      const ownLink = all('header a[href], nav a[href], aside a[href], [role="navigation"] a[href], [role="banner"] a[href], [class*="sidebar" i] a[href]')
+      // A link proves the account only when the configured URL names it (a URL such as /p/new is on
+      // every page), and never on that profile page itself: its own tabs (Posts, Replies…) link back
+      // to it for every visitor. There only owner-only controls count.
+      const onProfilePage = samePage(location.href, auth.profileUrl);
+      const namesAccount = !auth.expectedUsername || handlesOf(auth.profileUrl).includes(loose(auth.expectedUsername));
+      const ownLink = namesAccount && !onProfilePage && all('header a[href], nav a[href], aside a[href], [role="navigation"] a[href], [role="banner"] a[href], [class*="sidebar" i] a[href]')
         .filter(visible).some(node => samePage(node.href, auth.profileUrl));
-      const ownerOnly = samePage(location.href, auth.profileUrl) && all('button, [role="button"], a').filter(visible).some(node =>
+      const ownerOnly = onProfilePage && all('button, [role="button"], a').filter(visible).some(node =>
         /^(?:edit profile|edit your profile|edit appearance|customize|customise|account settings|profile settings|modifier le profil|modifier l.apparence|personnaliser|chỉnh sửa hồ sơ|chỉnh sửa trang cá nhân|sửa hồ sơ)$/i
           .test(norm(node.innerText || node.getAttribute('aria-label') || '')));
       if (ownLink || ownerOnly) return { ...response('authenticated'), ...(auth.expectedUsername ? { detectedUsername: auth.expectedUsername } : {}) };
@@ -465,7 +480,10 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
   const searchBox = node => node.type === 'search' || Boolean(node.closest('[role="search"], form[action*="search" i]'))
     || /^(?:q|query|search|s|keywords?)$/i.test(node.name || '')
     || /search|chercher|recherche|suche|buscar|tìm kiếm/i.test(`${node.placeholder || ''} ${node.getAttribute('aria-label') || ''}`);
-  const loginField = selectors => { for (const selector of selectors) { const found = all(selector).filter(visible).filter(node => !searchBox(node)); if (found.length === 1) return found[0]; } return null; };
+  // Nor is a single-line field of a compose form (Mastodon's content warning "Thêm cảnh báo nội dung…"):
+  // a sign-in form never holds a multi-line text box or a rich editor.
+  const composeField = node => Boolean(node.closest('form')?.querySelector('textarea, [contenteditable="true"]'));
+  const loginField = selectors => { for (const selector of selectors) { const found = all(selector).filter(visible).filter(node => !searchBox(node) && !composeField(node)); if (found.length === 1) return found[0]; } return null; };
   const identifier = google ? one(['#identifierId']) : loginField(['#ctrl_pageLogin_login', 'input[data-testid="loginUsernameInput"]', 'input[autocomplete="username"]', 'input[name="login"]', 'input[name="username"]', 'input[name="email"]', 'input[type="email"]', '#login-account-name', 'input[name="text"]', 'form input[type="text"]']);
   // Pages such as Substack ask only for an email (magic link) until "Sign in
   // with password" is clicked. Use it for accounts that sign in with a password.

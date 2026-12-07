@@ -164,7 +164,8 @@ export const SOCIAL_EXTENSION_RECIPES: Record<SocialExtensionEngine, ExtensionRe
   producthunt: recipe('producthunt', {
     readySelectors: ['input[placeholder*="Search for a product" i]', 'input[placeholder="Title" i]', 'input[name="title"]'],
     titleSelectors: ['input[placeholder="Title" i]', 'input[name="title"]', 'textarea[placeholder="Title" i]', 'textarea[name="title"]'],
-    bodySelectors: ['.ProseMirror[contenteditable="true"]', '[contenteditable="true"][data-placeholder="Body" i]', '[contenteditable="true"][aria-placeholder="Body" i]', 'main [contenteditable="true"]'],
+    // The thread form's body (12/2026) has no class, label or placeholder: the one text box in the title's form.
+    bodySelectors: ['form:has(input[name="title"]) [contenteditable="true"][role="textbox"]', '.ProseMirror[contenteditable="true"]', '[contenteditable="true"][data-placeholder="Body" i]', '[contenteditable="true"][aria-placeholder="Body" i]', 'main [contenteditable="true"]'],
     inputMode: 'pasteHtml', submitSelectors: [], successUrlPattern: '/p/(?!new(?:[/?#]|$))[^/?#]+/[^/?#]+(?:[?#].*)?$',
     publishedTitleSelectors: ['h1'], publishedBodySelectors: ['main'],
   }),
@@ -229,9 +230,10 @@ export const SOCIAL_EXTENSION_RECIPES: Record<SocialExtensionEngine, ExtensionRe
     publishedBodySelectors: ['[data-testid="postText"]'], publishedLinkSelectors: ['a[href*="/post/"]'],
   }),
   tumblr: recipe('tumblr', {
-    readySelectors: ['[contenteditable="true"][role="textbox"]', '[contenteditable="true"][data-placeholder]'],
-    titleSelectors: ['[contenteditable="true"][data-placeholder="Title"]', 'input[placeholder="Title"]'],
-    bodySelectors: ['[contenteditable="true"][data-placeholder="Your text here"]', '[contenteditable="true"][aria-label="Post body"]', '[contenteditable="true"][role="textbox"]'], inputMode: 'pasteHtml',
+    // The block editor (12/2026): the title is its heading block, the text its paragraph block(s).
+    readySelectors: ['[data-testid="gutenberg-editor"]', '[contenteditable="true"][role="textbox"]', '[contenteditable="true"][data-placeholder]'],
+    titleSelectors: ['[data-testid="gutenberg-editor"] h1[contenteditable="true"]', '[contenteditable="true"][data-placeholder="Title"]', 'input[placeholder="Title"]'],
+    bodySelectors: ['[data-testid="gutenberg-editor"] p[contenteditable="true"]', '[contenteditable="true"][data-placeholder="Your text here"]', '[contenteditable="true"][aria-label="Post body"]', '[contenteditable="true"][role="textbox"]'], inputMode: 'pasteHtml',
     submitSelectors: ['button[aria-label="Post"]'], successUrlPattern: '/(?:blog/view/)?[^/]+/\\d+(?:/[^?#]*)?(?:[?#].*)?$',
     // The text editor accepts a pasted image or a file from its photo block.
     optionalMedia: 'image', mediaInputSelectors: ['input[type="file"][accept*="image"]'], mediaOpenerLabels: ['Photo', 'Add photo', 'Add an image', 'Ảnh'],

@@ -551,11 +551,18 @@ export async function fillSocialAndSubmit(job) {
   }
   await sleep(500);
   // Same words in the same order (Markdown rendered or raw), not byte-for-byte equality.
+  // Tumblr's block editor splits the pasted text into one block per paragraph: read the post
+  // back from all its text blocks (the innermost editable ones), without the title block.
+  const blockEditor = () => (engine === 'tumblr' ? pick(['[data-testid="gutenberg-editor"]']) : null);
   const validContent = () => {
     title = pick(recipe.titleSelectors);
-    const currentBody = pick(bodySelectors);
+    const blocks = blockEditor();
+    const currentBody = blocks ?? pick(bodySelectors);
     if (!currentBody || (recipe.titleSelectors.length && value(title) !== normalize(titleText))) return false;
-    const shown = currentBody.isContentEditable ? currentBody.innerText : currentBody.value;
+    const shown = blocks
+      ? [...blocks.querySelectorAll('[contenteditable="true"]')].filter(node => !node.querySelector('[contenteditable="true"]') && node !== title && !node.contains(title))
+        .map(node => node.innerText).join('\n\n')
+      : currentBody.isContentEditable ? currentBody.innerText : currentBody.value;
     return holds(engine === 'medium' && title && currentBody.contains(title) ? `${post.title}\n\n${expectedBody}` : expectedBody, shown);
   };
   if (!validContent()) {
