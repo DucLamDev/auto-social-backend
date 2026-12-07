@@ -355,6 +355,41 @@ test('Product Hunt stops before writing anything when the configured forum is no
   } finally { await page.close(); }
 });
 
+// The thread form of 12/2026: "Select Forum" inside the form (rows showing the forum's name and its
+// p/slug; the box then holds the chosen name), "Title*", a role=textbox body, and the header's
+// "Submit" is a div button.
+function productHuntForumPage() {
+  {
+    window.sent = []; window.launches = 0;
+    document.body.innerHTML = '<header><div role="button" id="launch">Submit</div></header>'
+      + '<aside><a href="/p/general">p/general</a><a href="/p/self-promotion">p/self-promotion</a><a href="/p/introduce-yourself">p/introduce-yourself</a></aside>'
+      + '<main><form><div class="forum"><div><input placeholder="Select Forum"></div><div class="menu"></div></div><input name="title" placeholder="Title*">'
+      + '<div><div><div contenteditable="true" role="textbox"></div></div></div><div><button type="submit">Submit</button></div></form></main>';
+    const input = document.querySelector('input[placeholder="Select Forum"]'), menu = document.querySelector('.menu'), editor = document.querySelector('[role="textbox"]');
+    input.addEventListener('focus', () => {
+      menu.innerHTML = ['General', 'Vibecoding', 'Introduce yourself', 'Self-Promotion']
+        .map(name => `<div class="row"><svg></svg><div><span>${name}</span><span>p/${name.toLowerCase().replace(/\s+/g, '-')}</span></div></div>`).join('');
+      for (const row of menu.querySelectorAll('.row')) row.addEventListener('click', () => { window.forum = row.querySelector('span').textContent; input.value = window.forum; menu.innerHTML = ''; });
+    });
+    editor.addEventListener('paste', event => { event.preventDefault(); editor.innerHTML = event.clipboardData.getData('text/html'); });
+    document.querySelector('#launch').onclick = () => { window.launches++; };
+    document.querySelector('form').onsubmit = event => { event.preventDefault(); window.sent.push({ forum: window.forum ?? null, title: document.querySelector('input[name="title"]').value, html: editor.innerHTML }); };
+  }
+}
+
+test('Product Hunt picks the forum in the "Select Forum" box by its name or p/slug', async () => {
+  for (const [category, expected] of [['', 'Self-Promotion'], ['p/introduce-yourself', 'Introduce yourself']]) {
+    const page = await pageAt('https://www.producthunt.com/p/new');
+    try {
+      await page.evaluate(productHuntForumPage);
+      const result = await page.evaluate(fill, { recipe: EXTENSION_RECIPES.producthunt, targetOrigin: 'https://www.producthunt.com', openUrl: page.url(), autoSubmit: true,
+        options: { tags: [], category }, post: { ...phPost, length: phPost.body.length } });
+      assert.equal(result.status, 'submitted', `${category}: ${JSON.stringify(result)}`);
+      assert.deepEqual(await page.evaluate(() => [window.sent, window.launches]), [[{ forum: expected, title: phPost.title, html: phPost.bodyHtml }], 0]);
+    } finally { await page.close(); }
+  }
+});
+
 test('Product Hunt recognises the new thread at /p/<forum>/<slug> and not the composer page', () => {
   const pattern = new RegExp(EXTENSION_RECIPES.producthunt.successUrlPattern);
   assert.equal(pattern.test('https://www.producthunt.com/p/self-promotion/how-do-you-test-a-proxy'), true);

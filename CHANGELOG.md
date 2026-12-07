@@ -1,6 +1,20 @@
 # Nhật ký thay đổi
 Mỗi lần sửa (mỗi Pull Request): tăng VERSION (sửa lỗi → số cuối, tính năng → số giữa) và thêm đúng một mục mới ở đầu
 danh sách, theo mẫu bên dưới. Hàng chờ gộp tự đổi sang số kế tiếp khi hai nhánh cùng lấy một số.
+## 1.38.2 · 07/12/2026
+### Sửa lỗi
+- Tự đăng không còn dừng giữa chừng ở Mastodon / Vivaldi Social (bài có ảnh), Product Hunt và Tumblr (tiện ích 1.20.2)
+  - **Mastodon / Vivaldi Social (Mastodon 5.0):** ảnh đã lên khung soạn nhưng tiện ích báo "chưa gắn được ảnh" vì Mastodon
+    5.0 đổi tên các lớp giao diện. Nay tiện ích nhận ảnh qua chính ảnh xem trước trong form soạn, tự bấm "ALT" để điền mô
+    tả ảnh rồi bấm "Xong". Nếu ảnh không có mô tả, Mastodon hỏi "Thêm văn bản thay thế?" và tiện ích bấm "Đăng luôn".
+  - **Product Hunt:** form thread mới đổi ô chọn forum thành "Select Forum" ("Không thấy ô Search for a product…"). Nay
+    tiện ích chọn forum ở ô mới (mặc định Self-Promotion, hoặc ô Chuyên mục của tài khoản; ghi "General" hay
+    "p/general" đều được).
+  - **Tumblr:** sau bản 1.38.1 báo "Chưa xác nhận được đúng tài khoản sau đăng nhập". Nay tiện ích đọc blog đang chọn ở
+    khung soạn ("Current selection is vpsttt"); ở Dashboard thì mở menu Account để đọc danh sách blog của tài khoản.
+  - Công thức Mastodon / Product Hunt áp dụng khi máy chủ cập nhật; các bước mới (mô tả ảnh, "Đăng luôn", chọn forum,
+    nhận tài khoản Tumblr) cần nạp lại tiện ích 1.20.2.
+
 ## 1.38.1 · 07/12/2026
 ### Sửa lỗi
 - Tiện ích đăng nhập và tìm khung soạn đúng trên Vivaldi Social, Minds, Mastodon, Tumblr, Product Hunt, Daily.dev (tiện ích 1.20.1)

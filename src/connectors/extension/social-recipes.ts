@@ -157,12 +157,12 @@ export const SOCIAL_EXTENSION_RECIPES: Record<SocialExtensionEngine, ExtensionRe
     optionalMedia: 'image', mediaInputSelectors: ['dialog#modal-submit input[type="file"]'], mediaPreviewSelectors: ['dialog#modal-submit img[alt="preview"]'],
     submitSelectors: ['button#post-submit-button'], successUrlPattern: '/p/[^/?#]+(?:[?#].*)?$', publishedTitleSelectors: ['h1'], publishedBodySelectors: ['article', '.prose'],
   }),
-  // Product Hunt forums, "Start new thread" (/p/new): a product / forum picker ("Search for a
-  // product": General, Self-Promotion, a product's own forum…), Title, a rich Body editor and
-  // the form's Submit. The header also has a "Submit" (launch a product): never that one.
-  // The new thread opens at /p/<forum>/<slug>.
+  // Product Hunt forums, "Start new thread" (/p/new): a forum picker ("Select Forum", before
+  // 12/2026 "Search for a product": General, Self-Promotion, a product's own forum…), Title, a
+  // rich Body editor and the form's Submit. The header also has a "Submit" (launch a product):
+  // never that one. The new thread opens at /p/<forum>/<slug>.
   producthunt: recipe('producthunt', {
-    readySelectors: ['input[placeholder*="Search for a product" i]', 'input[placeholder="Title" i]', 'input[name="title"]'],
+    readySelectors: ['input[placeholder*="Select Forum" i]', 'input[placeholder*="Search for a product" i]', 'input[placeholder="Title" i]', 'input[name="title"]'],
     titleSelectors: ['input[placeholder="Title" i]', 'input[name="title"]', 'textarea[placeholder="Title" i]', 'textarea[name="title"]'],
     // The thread form's body (12/2026) has no class, label or placeholder: the one text box in the title's form.
     bodySelectors: ['form:has(input[name="title"]) [contenteditable="true"][role="textbox"]', '.ProseMirror[contenteditable="true"]', '[contenteditable="true"][data-placeholder="Body" i]', '[contenteditable="true"][aria-placeholder="Body" i]', 'main [contenteditable="true"]'],
@@ -215,8 +215,15 @@ export const SOCIAL_EXTENSION_RECIPES: Record<SocialExtensionEngine, ExtensionRe
     submitSelectors: ['.compose-form__publish-button-wrapper button', '.compose-form__publish button'],
     // The upload button keeps a hidden file input in the compose form.
     optionalMedia: 'image', mediaInputSelectors: ['.compose-form input[type="file"]', 'form input[type="file"][accept*="image"]'],
-    mediaPreviewSelectors: ['.compose-form__upload', '.compose-form__upload-thumbnail', '.compose-form__uploads .media-gallery'],
+    // Mastodon 5.0 (also Vivaldi Social) has generated class names: the attached image is the
+    // preview the server returned (…/media_attachments/…) inside the compose form; the timeline's
+    // images are outside it. The classes are those of 4.x.
+    mediaPreviewSelectors: ['form img[src*="/media_attachments/"]', '.compose-form__upload', '.compose-form__upload-thumbnail', '.compose-form__uploads .media-gallery'],
     mediaBusySelectors: ['.compose-form .upload-progress', '.compose-form__upload-progress'],
+    // Its "ALT" button opens the description dialog (#description, "Done" / "Xong"); without a
+    // description Mastodon asks "Add alt text?" on Publish.
+    mediaAltOpenerLabels: ['ALT'], mediaAltSelectors: ['.dialog-modal textarea#description', 'textarea#description'],
+    mediaAltDoneLabels: ['Done', 'Xong', 'Apply', 'Áp dụng'], publishAnywayLabels: ['Post anyway', 'Đăng luôn'],
     successUrlPattern: '/@[^/]+/\\d+(?:[?#].*)?$', publishedBodySelectors: ['.status__content', '.status__content__text'], publishedLinkSelectors: ['a.status__relative-time', 'a[href*="/@"]'],
   }),
   bluesky: recipe('bluesky', {

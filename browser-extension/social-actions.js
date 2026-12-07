@@ -71,8 +71,7 @@ export async function fillSocialAndSubmit(job) {
     }
     return null;
   };
-  const button = labels => {
-    const scope = activeScope();
+  const button = (labels, scope = activeScope()) => {
     if (!scope) return null;
     const candidates = all('button, [role="button"], [role="tab"], input[type="submit"], a').filter(node => enabled(node) && contains(scope, node));
     const matches = candidates.filter(node => labels.some(label => [node.innerText, node.getAttribute('aria-label'), node.value].some(text => normalize(text).toLowerCase() === label.toLowerCase())));
@@ -401,24 +400,37 @@ export async function fillSocialAndSubmit(job) {
     await sleep(300);
     return all('[aria-selected="true"], [aria-checked="true"], .selected, .tag, .chip, .rs__multi-value, [data-testid*="flair"], button, [role="combobox"]').some(node => visible(node) && normalize(node.innerText).toLowerCase().includes(name.toLowerCase()));
   };
-  // Product Hunt "Start new thread": the forum the thread goes to is picked in a "Search for a
-  // product" box (General, Vibecoding, Introduce yourself, Self-Promotion, or a product's own
-  // forum). Its rows have no stable roles, so a row is the element whose own text is exactly the
-  // name and that appeared when the box opened. Sidebar links read "p/general" and never match,
-  // and links are never clicked. Returns true, or the result that stops the run untouched.
+  // Product Hunt "Start new thread": the forum the thread goes to is picked in a "Select Forum"
+  // box (12/2026; before: "Search for a product"): General, Vibecoding, Introduce yourself,
+  // Self-Promotion, or a product's own forum. Its rows have no stable roles, so a row is the element
+  // whose own text is exactly the name (or its "p/self-promotion" form) and that appeared when the
+  // box opened. Sidebar links are never matched nor clicked. Returns true, or the result that stops
+  // the run untouched.
   const chooseProductHuntForum = async name => {
-    const field = pick(['input[placeholder*="Search for a product" i]', 'input[aria-label*="Search for a product" i]', 'input[placeholder*="product" i]']);
-    if (!field) return needs('Không thấy ô "Search for a product" của Product Hunt để chọn forum; chưa điền bài.');
-    const same = text => normalize(text).toLowerCase() === name.toLowerCase();
+    const field = pick(['input[placeholder*="Select Forum" i]', 'input[aria-label*="Select Forum" i]', 'input[placeholder*="Search for a product" i]', 'input[aria-label*="Search for a product" i]', 'input[placeholder*="product" i]']);
+    if (!field) return needs('Không thấy ô chọn forum ("Select Forum") của Product Hunt; chưa điền bài.');
+    // "Self-Promotion", "self promotion" and "p/self-promotion" name the same forum.
+    const key = text => normalize(text).toLowerCase().replace(/^p\//, '').replace(/[\s_-]+/g, '-');
+    const same = text => key(text) === key(name);
     // textContent first (cheap, no layout), then the visible text of the few matches.
     const named = () => all('body *').filter(node => node !== field && same(node.textContent) && visible(node) && same(node.innerText)
       && ![...node.children].some(child => same(child.textContent)) && !node.closest('a[href], header, nav, aside, [role="banner"], [role="navigation"]'));
     const area = (() => { let node = field; for (let level = 0; level < 4 && node.parentElement; level++) node = node.parentElement; return node; })();
+    const form = field.closest('form');
     const before = new Set(named());
-    // Shown in the picker once chosen: the input's value, or a label next to it.
-    const shown = () => same(field.value) || named().some(node => contains(area, node));
+    // Shown in the picker once chosen: the input's value, or a label next to it (in the thread's
+    // form when the picker re-rendered without the input).
+    const shown = () => {
+      const region = area.isConnected ? area : form?.isConnected ? form : null;
+      return same(field.value) || Boolean(region && named().some(node => contains(region, node)));
+    };
     if (shown()) return true;
-    const rowsNow = () => named().filter(node => !before.has(node));
+    const rowsNow = () => {
+      // A row may show both the forum's name and its "p/slug": one row, named by the former.
+      const found = named().filter(node => !before.has(node));
+      const titled = found.filter(node => !/^p\//i.test(normalize(node.innerText)));
+      return titled.length ? titled : found;
+    };
     field.focus(); field.click();
     let rows = await wait(() => (rowsNow().length ? rowsNow() : null), 2500) ?? [];
     if (!rows.length) {
@@ -428,7 +440,7 @@ export async function fillSocialAndSubmit(job) {
     }
     if (rows.length !== 1) {
       return needs(rows.length ? `Có nhiều mục “${name}” trong ô chọn forum của Product Hunt; chưa điền bài. Chọn đúng forum trong tab rồi bấm Giao lại.`
-        : `Không thấy forum / product “${name}” trong ô "Search for a product" của Product Hunt; chưa điền bài. Ghi đúng tên ở ô Chuyên mục của tài khoản.`);
+        : `Không thấy forum / product “${name}” trong ô chọn forum của Product Hunt; chưa điền bài. Ghi đúng tên ở ô Chuyên mục của tài khoản.`);
     }
     const clicked = rows[0];
     (clicked.closest('[role="option"], [role="menuitem"], [cmdk-item], button, li') ?? clicked).click();
@@ -619,12 +631,35 @@ export async function fillSocialAndSubmit(job) {
     // Wait for the upload itself so Post is not pressed on a half-sent image.
     await wait(() => (uploading() ? null : true), 90_000);
     if (uploading()) return false;
-    const alt = asset.altText ? pick(recipe.mediaAltSelectors ?? []) : null;
+    const alt = asset.altText && !recipe.mediaAltOpenerLabels?.length ? pick(recipe.mediaAltSelectors ?? []) : null;
     if (alt) write(alt, asset.altText);
     return true;
   };
+  // Mastodon keeps the image description in a dialog opened from the image's "ALT" button
+  // (5.0: the composer is itself a dialog, so that one is found by its own field). No button
+  // or no dialog: the post goes without a description. False only while that dialog stays
+  // open, so nothing is published behind it.
+  const describeImage = async text => {
+    if (!text || !recipe.mediaAltOpenerLabels?.length) return true;
+    const opener = button(recipe.mediaAltOpenerLabels);
+    if (!opener) return true;
+    const scope = activeScope();
+    opener.click();
+    const field = await wait(() => {
+      const found = [...new Set((recipe.mediaAltSelectors ?? []).flatMap(selector => all(selector)))].filter(enabled);
+      return found.length === 1 ? found[0] : null;
+    }, 5000);
+    if (!field) return activeScope() === scope;
+    const dialog = field.closest('.dialog-modal, [role="dialog"]') ?? document;
+    if (!write(field, text)) return false;
+    const done = await wait(() => button(recipe.mediaAltDoneLabels ?? [], dialog), 3000);
+    if (!done) return false;
+    done.click();
+    return Boolean(await wait(() => (!field.isConnected || !visible(field) ? true : null), 15_000));
+  };
   if (recipe.optionalMedia && job.attachments?.length && !resume && engine !== 'differ') {
     if (!await attachImage(job.attachments[0])) return needs('Đã điền bài nhưng chưa gắn được ảnh vào khung soạn, nên chưa bấm Đăng. Gắn ảnh rồi bấm Đăng, hoặc bỏ ảnh của kênh này trên web rồi chạy lại.');
+    if (!await describeImage(job.attachments[0].altText)) return needs('Đã gắn ảnh nhưng hộp mô tả ảnh chưa đóng; chưa bấm Đăng. Bấm Xong (hoặc Huỷ) trong tab rồi bấm Đăng.');
     await sleep(300);
     if (!validContent()) return needs('Nội dung thay đổi khi gắn ảnh; chưa đăng.');
   }
@@ -906,6 +941,15 @@ export async function fillSocialAndSubmit(job) {
   if (!['medium', 'substack'].includes(engine) && !validContent()) return needs('Nội dung không còn khớp với bài trên web; chưa đăng.');
   if (!mindsChannelMatches()) return needs('Nơi đăng Minds đã thay đổi; chưa gửi bài.');
   submit.click();
+  if (recipe.publishAnywayLabels?.length) {
+    // Mastodon asks "Add alt text?" when the image still has no description: it is posted as it is.
+    const labels = recipe.publishAnywayLabels.map(label => label.toLowerCase());
+    const anyway = await wait(() => {
+      const found = all('[role="dialog"] button, [role="alertdialog"] button').filter(node => enabled(node) && labels.includes(normalize(node.innerText).toLowerCase()));
+      return found.length === 1 ? found[0] : null;
+    }, 1500);
+    anyway?.click();
+  }
   if (engine === 'flarum') {
     // Opened from a tag page the discussion already has its tag. Otherwise Flarum asks for
     // one before posting: pick the account's category (General by default), then confirm.

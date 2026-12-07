@@ -642,6 +642,28 @@ test('Mastodon 5 reads the signed-in account from its boot data, and its content
   } finally { await own.close(); await other.close(); await unread.close(); }
 });
 
+test('Tumblr reads the blog the post form posts to, or the own blogs in the open Account menu', async () => {
+  const scoped = { ...job, targetOrigin: 'https://www.tumblr.com', openUrl: 'https://www.tumblr.com/new/text', recipe: { engine: 'tumblr' }, auth: { ...job.auth, expectedUsername: 'vpsttt', profileUrl: 'https://www.tumblr.com/vpsttt' } };
+  // The blog picker renders a moment after the page.
+  const composer = blog => `<script>setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<div id="glass-container" role="dialog"><button aria-label="Select a blog. Current selection is ${blog}">${blog}</button><div data-testid="gutenberg-editor" role="textbox"></div></div>'), 500)</script>`;
+  const own = await pageAt('https://www.tumblr.com/new/text', composer('vpsttt'));
+  const other = await pageAt('https://www.tumblr.com/new/text', composer('someone'));
+  // Recommendations and posts link to other blogs; the account's blogs show once Account is open.
+  const dashboard = await pageAt('https://www.tumblr.com/dashboard', '<nav><ul><li><button id="account_button" aria-expanded="false">Account</button><ul hidden><li><a href="/blog/vpsttt-art">vpsttt-art</a></li><li><a href="/blog/vpsttt">vpsttt</a></li><li><a href="/blog/vpsttt/drafts">Drafts</a></li></ul></li></ul></nav>'
+    + '<aside><a href="/blog/someone">someone</a></aside><article><a href="/blog/view/someone/1">post</a></article>');
+  try {
+    assert.equal((await own.evaluate(accountAuthStep, { job: scoped })).state, 'authenticated');
+    assert.deepEqual(await other.evaluate(accountAuthStep, { job: scoped }).then(result => [result.state, result.detectedUsername]), ['mismatch', 'someone']);
+    await dashboard.evaluate(() => { const menu = document.querySelector('#account_button'); menu.onclick = () => { menu.setAttribute('aria-expanded', 'true'); menu.nextElementSibling.hidden = false; }; });
+    assert.equal((await dashboard.evaluate(accountAuthStep, { job: scoped })).state, 'accountMenu');
+    await dashboard.evaluate(accountAuthStep, { job: scoped, action: 'accountMenu' });
+    assert.equal((await dashboard.evaluate(accountAuthStep, { job: scoped })).state, 'authenticated');
+    // Signed in as another account (one blog): a mismatch, never this account.
+    await dashboard.evaluate(() => document.querySelectorAll('nav a').forEach(link => link.setAttribute('href', link.getAttribute('href').replace(/vpsttt(?:-art)?/, 'someone'))));
+    assert.deepEqual(await dashboard.evaluate(accountAuthStep, { job: scoped }).then(result => [result.state, result.detectedUsername]), ['mismatch', 'someone']);
+  } finally { await own.close(); await other.close(); await dashboard.close(); }
+});
+
 test('a signed-in dashboard search box is not mistaken for a login field (Tumblr in French)', async () => {
   const page = await pageAt('https://www.tumblr.com/dashboard', '<header><form role="search"><input type="text" placeholder="Chercher sur Tumblr"></form></header><nav role="navigation"><button aria-expanded="false">Compte</button></nav><main>Pour vous</main>');
   const scoped = { ...job, targetOrigin: 'https://www.tumblr.com', recipe: { engine: 'tumblr' }, auth: { ...job.auth, expectedUsername: 'vpsttt', profileUrl: 'https://www.tumblr.com/vpsttt' } };

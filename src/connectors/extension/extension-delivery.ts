@@ -43,6 +43,12 @@ export interface ExtensionRecipe {
   mediaPreviewSelectors?: string[];
   /** Field for the image description, when the composer offers one. */
   mediaAltSelectors?: string[];
+  /** Exact labels of the button on the attached image that opens its description dialog (Mastodon "ALT"). */
+  mediaAltOpenerLabels?: string[];
+  /** Exact labels of the button that saves the description and closes that dialog (Mastodon "Done"). */
+  mediaAltDoneLabels?: string[];
+  /** Exact labels of the dialog button that still publishes when the site asks after Publish (Mastodon "Post anyway" for an image without description). */
+  publishAnywayLabels?: string[];
   /** Visible while the composer is still uploading the image. */
   mediaBusySelectors?: string[];
   /** Exact labels of the step that confirms the chosen image (LinkedIn "Next"). */
