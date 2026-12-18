@@ -172,6 +172,19 @@ export class ContentContractDto {
   @ApiProperty({ format: 'date-time' }) updatedAt!: string;
 }
 
+export class VariantCommentAuthorContractDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty() displayName!: string;
+}
+
+export class VariantCommentContractDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ maxLength: 2000 }) body!: string;
+  @ApiProperty({ format: 'date-time' }) createdAt!: string;
+  @ApiPropertyOptional({ type: VariantCommentAuthorContractDto, nullable: true, description: 'Null when the author account was deleted.' })
+  author?: VariantCommentAuthorContractDto | null;
+}
+
 export class ContentVariantContractDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ format: 'uuid' }) contentId!: string;
@@ -192,6 +205,8 @@ export class ContentVariantContractDto {
   aiApprovalCurrent?: boolean;
   @ApiPropertyOptional({ type: String, nullable: true, description: 'Company footer the system adds at the end when this post is published (plain lines, read-only); null on forums, communities and developer sites, or when the post has no room for it.' })
   footer?: string | null;
+  @ApiPropertyOptional({ type: [VariantCommentContractDto], description: 'Admin review notes under this post ("Content đợi duyệt"), oldest first, at most 100. Only admins add or delete them.' })
+  comments?: VariantCommentContractDto[];
   @ApiProperty({ enum: VariantStatus }) status!: VariantStatus;
   @ApiProperty() version!: number;
   @ApiPropertyOptional({ type: PlatformNameContractDto }) platform?: PlatformNameContractDto;

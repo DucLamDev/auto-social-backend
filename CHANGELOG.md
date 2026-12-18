@@ -1,6 +1,20 @@
 # Nhật ký thay đổi
 Mỗi lần sửa (mỗi Pull Request): tăng VERSION (sửa lỗi → số cuối, tính năng → số giữa) và thêm đúng một mục mới ở đầu
 danh sách, theo mẫu bên dưới. Hàng chờ gộp tự đổi sang số kế tiếp khi hai nhánh cùng lấy một số.
+## 1.39.0 · 18/12/2026
+### Tính năng: nhận xét của admin dưới từng bài ở Content đợi duyệt
+- Bảng mới `content_variant_comments` (migration `20261218090000_content_variant_comments`): mỗi nhận xét gắn với một bài
+  của một kênh, lưu người viết và giờ viết. Xoá bài thì nhận xét mất theo; xoá tài khoản người viết thì nhận xét vẫn còn,
+  không còn tên người viết.
+- `POST /api/v1/content-variants/{id}/comments` (`body`) thêm nhận xét, `DELETE /api/v1/content-variants/{id}/comments/{commentId}`
+  xoá nhận xét. Chỉ ADMIN dùng được, và chỉ trên bài của chính mình.
+  - Nhận xét được bỏ khoảng trắng hai đầu; nhận xét trống bị từ chối.
+  - Mỗi nhận xét tối đa 2.000 ký tự, mỗi bài tối đa 100 nhận xét.
+- `GET /api/v1/content-variants` trả kèm `comments` của mỗi bài (cũ trước), nên trang duyệt (tự làm mới 2 giây một lần) thấy
+  nhận xét mới mà không cần gọi thêm. EDITOR, VIEWER đọc được, không thêm hay xoá được.
+- Nhận xét chỉ để người duyệt đọc: AI viết lại bài không đọc nhận xét.
+- Triển khai: cần chạy migration (`prisma migrate deploy`) trước khi dùng giao diện 1.44.0.
+
 ## 1.38.2 · 07/12/2026
 ### Sửa lỗi
 - Tự đăng không còn dừng giữa chừng ở Mastodon / Vivaldi Social (bài có ảnh), Product Hunt và Tumblr (tiện ích 1.20.2)
