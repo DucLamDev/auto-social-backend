@@ -7,6 +7,7 @@ import { checkPostLength, postLengthMessage } from '../platforms/post-length';
 import { reviewFooter, type PostTextInput } from '../platforms/post-text';
 import { aiApprovalProblem, withAiApprovalCurrent, type ApprovalVariant } from './ai-approval-gate';
 import { VariantApprovalService } from './variant-approval.service';
+import { variantCommentsInclude } from './variant-comments.service';
 import { previewRoute, variantPreview, type PreviewRoute } from './variant-preview';
 import { CreateContentVariantDto } from './dto/create-content-variant.dto';
 
@@ -23,6 +24,8 @@ function assertFitsPlatform(platformSlug: string, post: PostTextInput, canonical
 const variantInclude = {
   platform: { select: { slug: true, name: true } },
   content: { select: { id: true, title: true, canonicalUrl: true } },
+  // Admin review notes shown under the post.
+  comments: variantCommentsInclude,
 } satisfies Prisma.ContentVariantInclude;
 
 type ReviewVariant = ApprovalVariant & { platform?: { slug: string } | null; content?: { canonicalUrl?: string | null } | null };
