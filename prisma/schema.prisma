@@ -682,6 +682,9 @@ model ExtensionLoginCheck {
   verifyOnly Boolean @default(false)
   method String @default("configured")
   tryFallback Boolean @default(false)
+  /// "manual": a Test or "Tôi đã đăng nhập" from the web. "keepalive": the automatic run that keeps
+  /// the Chrome session signed in; it only runs while this Chrome has no post to publish.
+  source String @default("manual")
   message String?
   detectedUsername String?
   passwordIssuedAt DateTime?

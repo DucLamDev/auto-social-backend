@@ -1,5 +1,38 @@
 # Tự đăng bài từ web bằng tiện ích Chrome
 
+## Backend 1.39.0: tự giữ đăng nhập (không cần nạp lại tiện ích)
+
+Phiên đăng nhập của diễn đàn hết hạn khi lâu không ghé (nhiều tài khoản trước đây hơn một tháng không có lượt nào), nên
+tài khoản đã kết nối lại báo chưa đăng nhập đúng lúc có bài. Máy chủ nay tự xếp lượt kiểm tra đăng nhập định kỳ cho từng
+tài khoản; tiện ích chạy lượt đó như một lần bấm **Test**, nên bản tiện ích đang dùng chạy được ngay.
+
+- **Chu kỳ:** `SystemSetting` `extension.sessionKeepAlive` = `{ intervalHours }`, nhận 0 (tắt), 6, 12, 24; mặc định 12.
+  Xem bằng `GET /api/v1/extension/session-keepalive`, đổi bằng `PUT` cùng đường dẫn (chỉ ADMIN, có ghi audit
+  `EXTENSION_KEEPALIVE_UPDATED`). Tắt thì các lượt tự động chưa chạy bị xoá.
+- **Xếp lượt:** cron 2 phút trong process API (khoá Redis `maintenance:extension-session-keepalive`). Mỗi Chrome đang
+  trực tuyến (báo về trong 10 phút) được xếp tối đa một lượt, cho tài khoản quá hạn lâu nhất đang gắn với Chrome đó, và
+  chỉ khi Chrome đó không có lượt kiểm tra nào đang chờ / đang chạy. Lượt có `extension_login_checks.source =
+  'keepalive'` (lượt bấm tay là `'manual'`; migration `20261219090000_extension_login_check_source` chỉ thêm cột).
+- **Không chen bài đăng:** Chrome chỉ nhận lượt tự động khi không có bài đang đăng và không có bài chờ cho tài khoản nó
+  đăng được. Lượt **Test** bấm tay luôn chạy trước và thay lượt tự động còn đang chờ của cùng tài khoản. Tài khoản đổi
+  sang Chrome khác thì lượt tự động đang chờ bị bỏ, không tính là đăng nhập lỗi.
+- **Khi nào tới hạn:** tài khoản ổn thì sau lượt kiểm tra gần nhất hoặc bài đăng thành công gần nhất (lấy cái muộn hơn)
+  cộng chu kỳ. Lượt ghé chỉ kiểm phiên; phiên còn thì không đăng nhập lại (đăng xuất / đăng nhập mỗi chu kỳ dễ gặp CAPTCHA
+  và bị khoá). Phiên hết thì tự đăng nhập bằng mật khẩu / TOTP / Google đã lưu như lượt Test.
+- **Khi đăng nhập lỗi:** thử lại sau 1 giờ, rồi mỗi chu kỳ. Sau 3 lần đăng nhập lỗi liền chỉ kiểm phiên, không điền mật
+  khẩu nữa (tránh bị khoá), mỗi giờ khi có bài đang chờ, không thì mỗi chu kỳ; người vận hành đăng nhập tay một lần
+  trong Chrome là lượt sau nhận ra. Một bài đăng thành công sau lần lỗi cũng xoá trạng thái lỗi.
+- **Giữ bài:** tài khoản ở trạng thái Cần đăng nhập lại (`RECONNECT_REQUIRED`, có chuông và tin nhắn chat như lượt Test)
+  thì bài tới giờ đăng của nó vẫn được worker xếp chờ cho Chrome (trước đây báo lỗi ngay "Platform account is not
+  connected"; `assertPublishAccountReady` nay cho qua đúng trường hợp tài khoản Chrome + `RECONNECT_REQUIRED` + chu kỳ
+  khác 0), nhưng không được giao cho Chrome và không tính vào số bài chờ; lần thử gần nhất của bài có
+  `responseMetadata.extensionHeld` `{ at, message, checkedAt }` (ghi lại mỗi 5 phút khi còn giữ) để web hiện "Chờ đăng
+  nhập lại". Đăng nhập lại xong (Test hoặc lượt tự động đạt) thì tài khoản về Đã kết nối và bài tự đăng. Chu kỳ = 0 thì
+  không giữ bài (như trước).
+- **Tài khoản được giữ đăng nhập:** đang bật, đăng qua tiện ích, đã gắn với một Chrome, không bị bỏ chọn khi nhập file,
+  không ở trạng thái bị chặn quyền đăng. `GET /extension/login-checks` trả thêm `keepAlive` `{ nextAt, verifyOnly,
+  failing, heldPosts }` cho từng tài khoản đó (`null` với tài khoản khác).
+
 ## Backend 1.38.2 / tiện ích 1.20.2: ảnh Mastodon 5, forum Product Hunt, tài khoản Tumblr
 
 - Mastodon 5.0 (cả Vivaldi Social): ảnh đã gắn là `form img[src*="/media_attachments/"]` (ảnh của dòng thời gian nằm

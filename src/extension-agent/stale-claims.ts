@@ -10,6 +10,20 @@ export const EXTENSION_RESULT_UNKNOWN_MESSAGE = 'Tiện ích không báo kết q
 /** Prisma JSON filter: accounts switched to Chrome extension delivery. */
 export const EXTENSION_ACCOUNT = { settings: { path: ['delivery'], equals: EXTENSION_CONNECTOR_KEY } } satisfies Prisma.PlatformAccountWhereInput;
 
+/** Posts of this owner waiting for a Chrome to take them (parked by the ExtensionConnector, not claimed). */
+export function claimableExtensionJobs(ownerId: string): Prisma.PublishJobWhereInput {
+  return {
+    status: PublishJobStatus.NEEDS_ACTION,
+    lockedAt: null,
+    lastErrorCode: null,
+    publishedPost: null,
+    target: { campaign: { ownerId } },
+    platformAccount: { enabled: true, ...EXTENSION_ACCOUNT },
+    // Only jobs the ExtensionConnector parked; never a manual handoff or a reconciliation.
+    attempts: { some: { responseMetadata: { path: ['extensionQueued'], equals: true } } },
+  };
+}
+
 /**
  * A claim with no report may mean the extension posted and then crashed.
  * Never re-claim it automatically: ask the operator to check the site. The

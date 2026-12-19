@@ -10,6 +10,7 @@ import type { AuthenticatedDevice } from './extension-agent.service';
 import { ExtensionAuthStepDto } from './extension-agent.dto';
 import { extensionFlowAudit } from '../connectors/extension/extension-flow-audit';
 import { defaultExtensionDelivery } from './extension-delivery-defaults';
+import { SessionKeepAliveService } from './session-keepalive.service';
 
 // Each attempt has its own credential namespace. A Google password must never
 // be offered to a social login form when trying the alternative method.
@@ -26,7 +27,7 @@ export function loginSession(settings: unknown, method = 'configured') {
 @Injectable()
 export class ExtensionLoginCheckService {
   constructor(private readonly prisma: PrismaService, private readonly credentials: CredentialsService,
-    @Optional() private readonly config?: ConfigService) {}
+    @Optional() private readonly config?: ConfigService, @Optional() private readonly keepAlive?: SessionKeepAliveService) {}
 
   async deviceStatus(device: AuthenticatedDevice) {
     const checks = await this.prisma.extensionLoginCheck.findMany({ where: { deviceId: device.id, account: { ownerId: device.ownerId } },
@@ -36,13 +37,17 @@ export class ExtensionLoginCheckService {
 
   async list(ownerId: string) {
     const accounts = await this.prisma.platformAccount.findMany({ where: { ownerId },
-      select: { id: true, name: true, settings: true, platform: { select: { name: true, slug: true } },
+      select: { id: true, name: true, status: true, enabled: true, settings: true, platform: { select: { name: true, slug: true } },
         extensionLoginChecks: { orderBy: { createdAt: 'desc' }, take: 50 } }, orderBy: { name: 'asc' } });
     const formFill = this.config?.get<boolean>('EXTENSION_AI_FORM_FILL_ENABLED') === true;
-    return accounts.filter(a => object(object(a.settings).extensionImport).selected !== false && (object(a.settings).extensionImport || sessionOf(a.settings))).map(a => ({
+    const listed = accounts.filter(a => object(object(a.settings).extensionImport).selected !== false && (object(a.settings).extensionImport || sessionOf(a.settings)));
+    // Next automatic keep-alive run and held posts, for the accounts it looks after.
+    const keepAlive = await this.keepAlive?.describe(ownerId, listed.map(a => ({ ...a, checks: a.extensionLoginChecks })));
+    return listed.map(a => ({
       id: a.id, name: a.name, platform: a.platform.name, configured: Boolean(sessionOf(a.settings)), autoLogin: Boolean(sessionOf(a.settings)?.autoLogin),
       issues: object(object(a.settings).extensionImport).issues ?? [],
       deviceId: sessionOf(a.settings)?.deviceId, check: a.extensionLoginChecks[0] ?? null,
+      keepAlive: keepAlive?.get(a.id) ?? null,
       posting: extensionFlowAudit(a.platform.slug, a.settings, { formFill }),
       attempts: ['password', 'google'].map(method => ({ method,
         available: object(object(object(a.settings).extensionLoginMethods)[method]).available === true,
@@ -62,7 +67,11 @@ export class ExtensionLoginCheckService {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${ownerId}, 7302))::text`;
       const accounts = await tx.platformAccount.findMany({ where: { ownerId, ...(accountIds ? { id: { in: accountIds } } : {}) } });
       const activeDevices = new Set((await tx.extensionDevice.findMany({ where: { ownerId, revokedAt: null }, select: { id: true } })).map(d => d.id));
-      const active = new Set((await tx.extensionLoginCheck.findMany({ where: { account: { ownerId }, status: { in: ['QUEUED', 'RUNNING'] } }, select: { platformAccountId: true } })).map(c => c.platformAccountId));
+      const pending = await tx.extensionLoginCheck.findMany({ where: { account: { ownerId }, status: { in: ['QUEUED', 'RUNNING'] } }, select: { id: true, platformAccountId: true, status: true, source: true } });
+      // A keep-alive run still waiting (Chrome is busy posting) gives way to this Test, which runs first.
+      const waitingKeepAlive = (c: { status: string; source: string }) => c.status === 'QUEUED' && c.source === 'keepalive';
+      const automatic = new Map(pending.filter(waitingKeepAlive).map(c => [c.platformAccountId, c.id]));
+      const active = new Set(pending.filter(c => !waitingKeepAlive(c)).map(c => c.platformAccountId));
       const signedIn = new Set<string>();
       if (skipAuthenticated) {
         const latest = await tx.extensionLoginCheck.findMany({
@@ -77,6 +86,8 @@ export class ExtensionLoginCheckService {
         const auth = sessionOf(account.settings);
         if (!auth || object(object(account.settings).extensionImport).selected === false || !activeDevices.has(auth.deviceId) || active.has(account.id)) continue;
         if (signedIn.has(account.id)) { skipped++; continue; }
+        const waitingRun = automatic.get(account.id);
+        if (waitingRun && !(await tx.extensionLoginCheck.deleteMany({ where: { id: waitingRun, status: 'QUEUED', source: 'keepalive' } })).count) continue;
         const methods = object(object(account.settings).extensionLoginMethods);
         const method = tryBoth && !verifyOnly ? (object(methods.password).available === true ? 'password' : object(methods.google).available === true ? 'google' : 'configured') : 'configured';
         await tx.extensionLoginCheck.create({ data: { batchId, platformAccountId: account.id, deviceId: auth.deviceId, verifyOnly,
@@ -106,7 +117,11 @@ export class ExtensionLoginCheckService {
     const busyScopes = new Set(running.flatMap(check => scopes(check.account.settings, check.verifyOnly, check.method)));
     const pending = await tx.extensionLoginCheck.findMany({ where: { deviceId: device.id, status: 'QUEUED', account: { ownerId: device.ownerId } },
       include: { account: { include: { platform: true } } }, orderBy: { createdAt: 'asc' }, take: 200 });
-    const check = pending.find(candidate => {
+    // A Test asked from the web goes first. A keep-alive run waits while this Chrome has a post to publish.
+    const manual = pending.filter(candidate => candidate.source !== 'keepalive');
+    const automatic = pending.filter(candidate => candidate.source === 'keepalive');
+    const candidates = automatic.length && !(await this.keepAlive?.devicePostWork(device)) ? [...manual, ...automatic] : manual;
+    const check = candidates.find(candidate => {
       const session = loginSession(candidate.account.settings, candidate.method);
       if (scopes(candidate.account.settings, candidate.verifyOnly, candidate.method).some(scope => busyScopes.has(scope))) return false;
       if (!session || allowedOrigins === undefined) return true;
@@ -116,13 +131,15 @@ export class ExtensionLoginCheckService {
     if (!check) return null;
     const auth = loginSession(check.account.settings, check.method);
     if (!auth || object(object(check.account.settings).extensionImport).selected === false || auth.deviceId !== device.id) {
-      await tx.extensionLoginCheck.update({ where: { id: check.id }, data: { status: 'NEEDS_ACTION', message: 'Cấu hình phiên đã thay đổi.', finishedAt: new Date() } });
+      // Nobody asked for a keep-alive run: drop it rather than report a failed sign-in.
+      if (check.source === 'keepalive') await tx.extensionLoginCheck.deleteMany({ where: { id: check.id, status: 'QUEUED' } });
+      else await tx.extensionLoginCheck.update({ where: { id: check.id }, data: { status: 'NEEDS_ACTION', message: 'Cấu hình phiên đã thay đổi.', finishedAt: new Date() } });
       return null;
     }
     const won = await tx.extensionLoginCheck.updateMany({ where: { id: check.id, status: 'QUEUED' }, data: { status: 'RUNNING', startedAt: new Date() } });
     if (!won.count) return null;
     const target = object(object(check.account.settings).extensionLoginTarget);
-    return { kind: 'LOGIN_CHECK', jobId: check.id, targetOrigin: auth.origin, openUrl: movedUrl(typeof target.url === 'string' ? target.url : auth.origin),
+    return { kind: 'LOGIN_CHECK', jobId: check.id, source: check.source, targetOrigin: auth.origin, openUrl: movedUrl(typeof target.url === 'string' ? target.url : auth.origin),
       auth: check.verifyOnly ? { ...auth, autoLogin: false, autoTotp: false } : auth,
       account: { id: check.account.id, name: check.account.name, platform: check.account.platform.name },
       recipe: { engine: target.engine ?? object(check.account.settings).extensionEngine ?? 'generic', workflow: 'login' },

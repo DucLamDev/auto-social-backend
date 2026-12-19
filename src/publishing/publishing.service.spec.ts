@@ -211,6 +211,18 @@ describe('PublishingService idempotency', () => {
     expect(thrown).toMatchObject({ code });
   });
 
+  it('lets only a signed-out Chrome account wait for its sign-in, and only when the keep-alive asks for it', () => {
+    const signedOut = { enabled: true, status: AccountStatus.RECONNECT_REQUIRED, platform: { enabled: true } };
+    expect(() => assertPublishAccountReady(signedOut, { waitForSignIn: true })).not.toThrow();
+    expect(() => assertPublishAccountReady(signedOut)).toThrow('not connected');
+    expect(() => assertPublishAccountReady({ ...signedOut, status: AccountStatus.EXPIRED }, { waitForSignIn: true })).toThrow('not connected');
+    expect(() => assertPublishAccountReady({ ...signedOut, enabled: false }, { waitForSignIn: true })).toThrow('disabled');
+    const chrome = loadedAccountFixture({ connectorKey: 'extension', platformMode: PlatformMode.BROWSER_ASSISTED, status: AccountStatus.RECONNECT_REQUIRED });
+    expect(() => assertFreshPublishAuthorization(chrome, { waitForSignIn: true })).not.toThrow();
+    // An API account never waits: its own credential has to be reconnected.
+    expect(() => assertFreshPublishAuthorization({ ...chrome, connectorKey: 'x', platformMode: PlatformMode.OFFICIAL_API }, { waitForSignIn: true })).toThrow('not connected');
+  });
+
   it('requires a fresh browser session, attestation, and auto-submit at the provider boundary', () => {
     const storageState = {
       cookies: [{ name: 'session', value: 'secret', domain: 'voz.vn', path: '/' }],
@@ -1208,6 +1220,62 @@ describe('final AI approver backstop in the publishing worker', () => {
     const off = worker(verdict('rejected'), false);
     await off.service.process('job-1');
     expect(off.publish).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('posts of a Chrome account the keep-alive could not sign in', () => {
+  function chromeWorker(setting: { value: unknown; secret: boolean } | null) {
+    const base = publishJobFixture();
+    const job = { ...base, platformAccount: { ...base.platformAccount, status: AccountStatus.RECONNECT_REQUIRED, settings: { delivery: 'extension' } } };
+    const transactionClient = {
+      publishJob: { update: jest.fn().mockResolvedValue({}) },
+      publishAttempt: { create: jest.fn().mockResolvedValue({ id: 'attempt-1' }), update: jest.fn().mockResolvedValue({}) },
+      publishedPost: { create: jest.fn().mockResolvedValue({}) },
+    };
+    const jobUpdate = jest.fn().mockResolvedValue({});
+    const prisma = {
+      publishJob: { findUniqueOrThrow: jest.fn().mockResolvedValue(job), update: jobUpdate },
+      publishAttempt: { update: jest.fn().mockResolvedValue({}) },
+      platformAccount: { update: jest.fn().mockResolvedValue({}) },
+      systemSetting: { findUnique: jest.fn().mockResolvedValue(setting) },
+      $transaction: jest.fn((input: unknown) => typeof input === 'function'
+        ? (input as (client: typeof transactionClient) => Promise<unknown>)(transactionClient)
+        : Promise.all(input as Promise<unknown>[])),
+    } as unknown as PrismaService;
+    // The ExtensionConnector only parks the post for Chrome.
+    const publish = jest.fn().mockResolvedValue({ status: 'NEEDS_ACTION', metadata: { extensionQueued: true } });
+    const loaded = loadedAccountFixture({ connectorKey: 'extension', platformMode: PlatformMode.BROWSER_ASSISTED, status: AccountStatus.RECONNECT_REQUIRED });
+    const service = new PublishingService(
+      prisma,
+      {
+        acquireLock: jest.fn().mockResolvedValue('token'),
+        extendLock: jest.fn().mockResolvedValue(true),
+        releaseLock: jest.fn().mockResolvedValue(true),
+        consumeRateLimit: jest.fn().mockResolvedValue({ allowed: true, remaining: 9 }),
+      } as unknown as RedisService,
+      { load: jest.fn().mockResolvedValue(loaded) } as unknown as ConnectorAccountsService,
+      { get: jest.fn().mockReturnValue({ validate: jest.fn(), publish }) } as unknown as ConnectorRegistryService,
+      { refresh: jest.fn().mockResolvedValue(undefined) } as unknown as CampaignStatusService,
+    );
+    return { service, publish, jobUpdate, transactionClient };
+  }
+
+  it('parks the post for Chrome, where it waits for the sign-in, while the keep-alive is on', async () => {
+    const { service, publish, transactionClient } = chromeWorker(null); // default: every 12 hours
+    await service.process('job-1');
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(transactionClient.publishJob.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: PublishJobStatus.NEEDS_ACTION }) as unknown,
+    }));
+  });
+
+  it('fails the post as before when the keep-alive is off', async () => {
+    const { service, publish, jobUpdate } = chromeWorker({ value: { intervalHours: 0 }, secret: false });
+    await expect(service.process('job-1')).rejects.toBeInstanceOf(DeadLetterDeliveryError);
+    expect(publish).not.toHaveBeenCalled();
+    expect(jobUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: PublishJobStatus.FAILED, lastErrorCode: ErrorCode.PLATFORM_AUTH_FAILED }) as unknown,
+    }));
   });
 });
 
