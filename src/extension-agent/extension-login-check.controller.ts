@@ -1,5 +1,6 @@
-import { Body, Controller, Get, Header, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Put, UseGuards } from '@nestjs/common';
 import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsOptional, IsString, IsUrl, IsUUID, MaxLength } from 'class-validator';
+import { ApiProperty } from '@nestjs/swagger';
 import { RoleName } from '@prisma/client';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Public } from '../common/decorators/public.decorator';
@@ -11,6 +12,12 @@ import { ExtensionAuthStepDto } from './extension-agent.dto';
 import { ExtensionLoginCheckService } from './extension-login-check.service';
 import { ExtensionAuthHintService } from './ui-recovery/auth-hint.service';
 import { AuthHintConfirmDto, AuthHintRequestDto } from './ui-recovery/ui-hint.dto';
+import { KEEPALIVE_INTERVALS, SessionKeepAliveService } from './session-keepalive.service';
+
+class KeepAliveSettingsDto {
+  @ApiProperty({ enum: [...KEEPALIVE_INTERVALS], description: 'Hours between two automatic runs per account; 0 turns the keep-alive off.' })
+  @IsIn([...KEEPALIVE_INTERVALS]) intervalHours!: number;
+}
 
 class QueueChecksDto {
   @IsOptional() @IsArray() @ArrayMaxSize(200) @IsUUID('4', { each: true }) accountIds?: string[];
@@ -36,6 +43,14 @@ export class ExtensionLoginCheckController {
   @Get() list(@CurrentUser() user: AuthenticatedUser) { return this.checks.list(user.id); }
   @Post() @Roles(RoleName.ADMIN)
   queue(@CurrentUser() user: AuthenticatedUser, @Body() dto: QueueChecksDto) { return this.checks.queue(user.id, dto.accountIds, dto.verifyOnly, dto.tryBoth, dto.skipAuthenticated); }
+}
+/** Automatic session keep-alive of Chrome-delivered accounts: how often it runs (ADMIN changes it). */
+@Controller('extension/session-keepalive')
+export class SessionKeepAliveController {
+  constructor(private readonly keepAlive: SessionKeepAliveService) {}
+  @Get() settings() { return this.keepAlive.settings(); }
+  @Put() @Roles(RoleName.ADMIN)
+  update(@CurrentUser() user: AuthenticatedUser, @Body() dto: KeepAliveSettingsDto) { return this.keepAlive.update(dto.intervalHours, user.id); }
 }
 @Public() @UseGuards(ExtensionDeviceGuard) @Controller('extension/agent/login-checks')
 export class ExtensionLoginCheckAgentController {

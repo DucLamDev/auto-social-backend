@@ -25,7 +25,8 @@ import { deviceCanRunAccount, sessionOf } from './extension-account-session.serv
 import { repairEscapedNewlines } from '../common/utils/escaped-text';
 import { mergeApprovedSelectors } from './ui-recovery/selector-merge';
 import { ExtensionSelectorSuggestionService } from './ui-recovery/selector-suggestion.service';
-import { EXTENSION_ACCOUNT, EXTENSION_CLAIM_TIMEOUT_MS, EXTENSION_RESULT_UNKNOWN, expireStaleExtensionClaims } from './stale-claims';
+import { EXTENSION_ACCOUNT, EXTENSION_CLAIM_TIMEOUT_MS, EXTENSION_RESULT_UNKNOWN, claimableExtensionJobs, expireStaleExtensionClaims } from './stale-claims';
+import { SessionKeepAliveService } from './session-keepalive.service';
 
 export { EXTENSION_CLAIM_TIMEOUT_MS, EXTENSION_RESULT_UNKNOWN };
 export const EXTENSION_TOKEN_PREFIX = 'spx_';
@@ -96,7 +97,13 @@ export class ExtensionAgentService {
     private readonly storage: StorageService,
     @Optional() private readonly suggestions?: ExtensionSelectorSuggestionService,
     @Optional() private readonly config?: ConfigService,
+    @Optional() private readonly keepAlive?: SessionKeepAliveService,
   ) {}
+
+  /** Signed-out accounts whose posts wait for a sign-in (session keep-alive); none without the service. */
+  private async held(accounts: Array<{ id: string; status: AccountStatus; settings: unknown }>): Promise<Set<string>> {
+    return this.keepAlive ? this.keepAlive.heldAccountIds(accounts) : new Set();
+  }
 
   // ---- Devices (operator, JWT) -------------------------------------------------
 
@@ -206,12 +213,15 @@ export class ExtensionAgentService {
     const [accounts, deviceCount] = await Promise.all([
       this.prisma.platformAccount.findMany({
         where: { ownerId: device.ownerId, enabled: true, ...EXTENSION_ACCOUNT },
-        select: { id: true, name: true, settings: true, platform: { select: { name: true } } },
+        select: { id: true, name: true, status: true, settings: true, platform: { select: { name: true } } },
       }),
       this.prisma.extensionDevice.count({ where: { ownerId: device.ownerId, revokedAt: null } }),
     ]);
     const assigned = accounts.filter(account => deviceCanRunAccount(account, device.id, accounts, deviceCount, 1));
-    const waiting = await this.prisma.publishJob.count({ where: { ...this.claimableWhere(device.ownerId), platformAccountId: { in: assigned.map(account => account.id) } } });
+    // Posts held for a sign-in are not waiting for this Chrome: it would only be asked for them again.
+    const held = await this.held(assigned);
+    const waiting = await this.prisma.publishJob.count({ where: { ...this.claimableWhere(device.ownerId),
+      platformAccountId: { in: assigned.filter(account => !held.has(account.id)).map(account => account.id) } } });
     const targets = assigned.flatMap((account) => {
       try {
         const settings = parseExtensionDeliverySettings(account.settings);
@@ -245,13 +255,17 @@ export class ExtensionAgentService {
     const excluded = new Set(excludeOrigins.map((origin) => new URL(origin).origin));
     const accounts = await this.prisma.platformAccount.findMany({
       where: { ownerId: device.ownerId, enabled: true, ...EXTENSION_ACCOUNT },
-      select: { id: true, settings: true },
+      select: { id: true, status: true, settings: true },
     });
     const deviceCount = await this.prisma.extensionDevice.count({ where: { ownerId: device.ownerId, revokedAt: null } });
+    // Signed out and the keep-alive could not sign in again: the posts wait for the sign-in
+    // instead of each opening a tab, trying to log in and ending in "Cần thao tác".
+    const held = await this.held(accounts);
     // Accounts this Chrome should post for but whose flow its extension version does not have.
     const unsupported = new Map<string, string>();
     const excludedAccountIds = accounts.filter((account) => {
       if (!deviceCanRunAccount(account, device.id, accounts, deviceCount, authProtocol)) return true;
+      if (held.has(account.id)) return true;
       try {
         const settings = parseExtensionDeliverySettings(account.settings);
         if (!supportedEngines.includes(settings.engine)) { unsupported.set(account.id, settings.engine); return true; }
@@ -393,16 +407,7 @@ export class ExtensionAgentService {
   }
 
   private claimableWhere(ownerId: string): Prisma.PublishJobWhereInput {
-    return {
-      status: PublishJobStatus.NEEDS_ACTION,
-      lockedAt: null,
-      lastErrorCode: null,
-      publishedPost: null,
-      target: { campaign: { ownerId } },
-      platformAccount: { enabled: true, ...EXTENSION_ACCOUNT },
-      // Only jobs the ExtensionConnector parked; never a manual handoff or a reconciliation.
-      attempts: { some: { responseMetadata: { path: ['extensionQueued'], equals: true } } },
-    };
+    return claimableExtensionJobs(ownerId);
   }
 
   /**

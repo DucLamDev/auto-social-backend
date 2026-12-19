@@ -186,3 +186,74 @@ describe('posting readiness in the login check list', () => {
     expect(withoutAi?.posting).toMatchObject({ status: 'DESTINATION_REQUIRED' });
   });
 });
+
+describe('automatic keep-alive runs', () => {
+  const settings = { extensionLoginTarget: { url: 'https://forum.test', engine: 'discourse' }, extensionSession: {
+    deviceId: 'device', expectedUsername: 'brand', origin: 'https://forum.test', provider: 'password', loginUsername: 'brand', autoLogin: true,
+  } };
+  const queued = (id: string, source: string, accountId = id) => ({ id, source, verifyOnly: false, method: 'configured', createdAt: new Date(),
+    account: { id: accountId, name: accountId, settings: { ...settings, extensionLoginTarget: { url: `https://${accountId}.test`, engine: 'discourse' },
+      extensionSession: { ...settings.extensionSession, origin: `https://${accountId}.test` } }, platform: { name: 'Forum' } } });
+  function claimSetup(pending: unknown[], postWork: boolean) {
+    const tx = { $queryRaw: jest.fn(), extensionLoginCheck: {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }), update: jest.fn(), deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findMany: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce(pending),
+    } };
+    const keepAlive = { devicePostWork: jest.fn().mockResolvedValue(postWork) };
+    const prisma = { $transaction: jest.fn((run: (client: typeof tx) => Promise<unknown>) => run(tx)) };
+    const service = new ExtensionLoginCheckService(prisma as never, {} as never, undefined, keepAlive as never);
+    return { service, tx, keepAlive };
+  }
+
+  it('runs a Test from the web before an older keep-alive run', async () => {
+    const { service } = claimSetup([queued('auto', 'keepalive'), queued('manual', 'manual')], false);
+    const task = await service.claim({ id: 'device', ownerId: 'owner' } as never);
+    expect(task).toMatchObject({ jobId: 'manual', source: 'manual', kind: 'LOGIN_CHECK' });
+  });
+
+  it('keeps a keep-alive run waiting while this Chrome has a post to publish', async () => {
+    const busy = claimSetup([queued('auto', 'keepalive')], true);
+    await expect(busy.service.claim({ id: 'device', ownerId: 'owner' } as never)).resolves.toBeNull();
+    expect(busy.keepAlive.devicePostWork).toHaveBeenCalledWith({ id: 'device', ownerId: 'owner' });
+    expect(busy.tx.extensionLoginCheck.updateMany).toHaveBeenCalledTimes(1); // the interrupted-check sweep only
+
+    const idle = claimSetup([queued('auto', 'keepalive')], false);
+    const task = await idle.service.claim({ id: 'device', ownerId: 'owner' } as never);
+    expect(task).toMatchObject({ jobId: 'auto', source: 'keepalive' });
+    expect(task?.auth).toMatchObject({ autoLogin: true });
+  });
+
+  it('drops a keep-alive run whose Chrome binding changed instead of reporting a failed sign-in', async () => {
+    const moved = { ...queued('auto', 'keepalive'), account: { ...queued('auto', 'keepalive').account, settings: { ...settings, extensionSession: { ...settings.extensionSession, deviceId: 'other' } } } };
+    const { service, tx } = claimSetup([moved], false);
+    await expect(service.claim({ id: 'device', ownerId: 'owner' } as never)).resolves.toBeNull();
+    expect(tx.extensionLoginCheck.deleteMany).toHaveBeenCalledWith({ where: { id: 'auto', status: 'QUEUED' } });
+    expect(tx.extensionLoginCheck.update).not.toHaveBeenCalled();
+  });
+
+  it('lets a Test replace a keep-alive run still waiting for the same account', async () => {
+    const account = { id: 'account', settings: { ...settings, extensionLoginMethods: { password: { available: true, username: 'brand' } } } };
+    const tx = {
+      $queryRaw: jest.fn(),
+      platformAccount: { findMany: jest.fn().mockResolvedValue([account]) },
+      extensionDevice: { findMany: jest.fn().mockResolvedValue([{ id: 'device' }]) },
+      extensionLoginCheck: {
+        findMany: jest.fn().mockResolvedValue([{ id: 'auto', platformAccountId: 'account', status: 'QUEUED', source: 'keepalive' }]),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+        create: jest.fn().mockResolvedValue({}),
+      },
+    };
+    const prisma = { $transaction: jest.fn((run: (client: typeof tx) => Promise<unknown>) => run(tx)) };
+    const service = new ExtensionLoginCheckService(prisma as never, {} as never);
+    await expect(service.queue('owner', ['account'])).resolves.toMatchObject({ queued: 1 });
+    expect(tx.extensionLoginCheck.deleteMany).toHaveBeenCalledWith({ where: { id: 'auto', status: 'QUEUED', source: 'keepalive' } });
+    const created = (tx.extensionLoginCheck.create.mock.calls[0] as [{ data: Record<string, unknown> }])[0];
+    expect(created.data).toMatchObject({ platformAccountId: 'account', verifyOnly: false });
+
+    // Already started: the Test waits for it like for any running check.
+    tx.extensionLoginCheck.deleteMany.mockResolvedValue({ count: 0 });
+    tx.extensionLoginCheck.create.mockClear();
+    await expect(service.queue('owner', ['account'])).resolves.toMatchObject({ queued: 0 });
+    expect(tx.extensionLoginCheck.create).not.toHaveBeenCalled();
+  });
+});

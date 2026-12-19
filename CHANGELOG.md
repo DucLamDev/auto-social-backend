@@ -1,6 +1,24 @@
 # Nhật ký thay đổi
 Mỗi lần sửa (mỗi Pull Request): tăng VERSION (sửa lỗi → số cuối, tính năng → số giữa) và thêm đúng một mục mới ở đầu
 danh sách, theo mẫu bên dưới. Hàng chờ gộp tự đổi sang số kế tiếp khi hai nhánh cùng lấy một số.
+## 1.39.0 · 19/12/2026
+### Tính năng
+- Tự giữ đăng nhập cho các tài khoản đăng qua Chrome (frontend 1.44.0; không cần nạp lại tiện ích)
+  - **Vì sao:** tài khoản đã kết nối lại báo chưa đăng nhập đúng lúc có bài, vì phiên của diễn đàn hết hạn sau nhiều
+    tuần không ai ghé (Linux Containers, Server Fault, Tinhte hơn một tháng không có lượt kiểm tra nào).
+  - Cứ mỗi chu kỳ (mặc định **12 giờ**; quản trị đổi 6 / 12 / 24 giờ hoặc Tắt ở trang Tài khoản → tab Chrome), Chrome tự
+    ghé từng tài khoản như một lần bấm Test. Phiên còn thì chỉ ghé để giữ phiên, không đăng nhập lại (tránh CAPTCHA, bị
+    khoá); phiên hết thì tự đăng nhập bằng thông tin đã lưu.
+  - Lượt tự động chỉ chạy khi Chrome rảnh, từng tài khoản một, không chen vào bài đang đăng; lượt Test bấm tay luôn được
+    chạy trước.
+  - Đăng nhập lại không được: thử lại sau 1 giờ rồi mỗi chu kỳ; sau 3 lần lỗi chỉ kiểm phiên, không điền mật khẩu nữa để
+    khỏi bị khoá. Tài khoản báo Cần đăng nhập lại (chuông, tin nhắn chat như trước); bài của tài khoản đó (cả bài tới
+    giờ đăng sau đó) được **giữ lại** thay vì báo lỗi, hiện "Chờ đăng nhập lại", và tự đăng ngay khi đăng nhập xong
+    (bấm Test hoặc lượt tự động sau đạt). Tắt tự giữ đăng nhập thì như trước: bài của tài khoản chưa đăng nhập báo lỗi.
+  - Bảng tài khoản Chrome cho thấy lần tự kiểm tiếp theo và số bài đang giữ của từng tài khoản.
+  - Migration `20261219090000_extension_login_check_source` chỉ thêm một cột vào bảng kiểm tra đăng nhập, tự chạy khi
+    backend khởi động.
+
 ## 1.38.2 · 07/12/2026
 ### Sửa lỗi
 - Tự đăng không còn dừng giữa chừng ở Mastodon / Vivaldi Social (bài có ảnh), Product Hunt và Tumblr (tiện ích 1.20.2)
