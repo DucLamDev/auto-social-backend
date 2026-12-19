@@ -107,6 +107,18 @@ describe('SessionKeepAliveService.queueDue', () => {
     expect(off.prisma.extensionDevice.findMany).not.toHaveBeenCalled();
   });
 
+  it('keeps going with the other Chromes when one of them fails', async () => {
+    const { service, prisma, tx } = setup();
+    prisma.extensionDevice.findMany.mockResolvedValue([{ id: 'dev-1', ownerId: 'owner-1' }, { id: 'dev-2', ownerId: 'owner-1' }]);
+    prisma.platformAccount.findMany
+      .mockRejectedValueOnce(new Error('connection lost'))
+      .mockResolvedValueOnce([kept('second', { extensionSession: deviceSession('dev-2') })]);
+
+    await expect(service.queueDue(now)).resolves.toBe(1);
+    const created = (tx.extensionLoginCheck.create.mock.calls[0] as [{ data: Record<string, unknown> }])[0];
+    expect(created.data).toMatchObject({ platformAccountId: 'second', deviceId: 'dev-2', source: 'keepalive' });
+  });
+
   it('never queues a second run when a Test got there first', async () => {
     const { service, prisma, tx } = setup();
     prisma.platformAccount.findMany.mockResolvedValue([kept('stale')]);

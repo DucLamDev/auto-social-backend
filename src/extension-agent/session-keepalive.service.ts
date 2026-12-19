@@ -263,33 +263,43 @@ export class SessionKeepAliveService {
     });
     let queued = 0;
     for (const device of devices) {
-      const accounts = (await this.prisma.platformAccount.findMany({
-        where: { ownerId: device.ownerId, enabled: true, AND: [EXTENSION_ACCOUNT, { settings: { path: ['extensionSession', 'deviceId'], equals: device.id } }] },
-        select: { id: true, status: true, enabled: true, settings: true },
-      })).filter((account) => keptAlive(account) && sessionOf(account.settings)?.deviceId === device.id);
-      if (!accounts.length) continue;
-      const ids = accounts.map((account) => account.id);
-      const [checks, published, waiting] = await Promise.all([
-        this.prisma.extensionLoginCheck.findMany({
-          where: { platformAccountId: { in: ids }, createdAt: { gte: new Date(now.getTime() - CHECK_HISTORY_DAYS * 24 * HOUR_MS) } },
-          orderBy: { createdAt: 'desc' },
-          select: { platformAccountId: true, status: true, verifyOnly: true, createdAt: true, message: true },
-        }),
-        this.lastPublished(ids),
-        this.waitingPosts(device.ownerId, ids),
-      ]);
-      const history = new Map<string, typeof checks>();
-      for (const check of checks) history.set(check.platformAccountId, [...(history.get(check.platformAccountId) ?? []), check]);
-      await this.noteHeld(device.ownerId, accounts.filter(signedOut).map((account) => ({ id: account.id, last: history.get(account.id)?.find((check) => FINISHED.has(check.status)) })), now);
-      if (await this.prisma.extensionLoginCheck.count({ where: { deviceId: device.id, status: { in: [...PENDING] } } })) continue;
-      const next = accounts
-        .map((account) => ({ account, plan: keepAlivePlan({ now, intervalHours, checks: history.get(account.id) ?? [],
-          lastPublishedAt: published.get(account.id), signedOut: signedOut(account), postsWaiting: (waiting.get(account.id) ?? 0) > 0 }) }))
-        .filter(({ plan }) => plan.due)
-        .sort((a, b) => a.plan.dueAt!.getTime() - b.plan.dueAt!.getTime())[0];
-      if (next && await this.queueRun(device, next.account.id, next.plan.verifyOnly)) queued += 1;
+      try {
+        if (await this.queueForDevice(device, intervalHours, now)) queued += 1;
+      } catch (error) {
+        // One Chrome's failure (a bad row, a lost connection) must not stop the others.
+        this.logger.warn(`Session keep-alive skipped Chrome ${device.id}: ${error instanceof Error ? error.message : 'unknown error'}`);
+      }
     }
     return queued;
+  }
+
+  /** One Chrome: notes on its held posts, then the run of its most overdue account. True when a run was queued. */
+  private async queueForDevice(device: { id: string; ownerId: string }, intervalHours: number, now: Date): Promise<boolean> {
+    const accounts = (await this.prisma.platformAccount.findMany({
+      where: { ownerId: device.ownerId, enabled: true, AND: [EXTENSION_ACCOUNT, { settings: { path: ['extensionSession', 'deviceId'], equals: device.id } }] },
+      select: { id: true, status: true, enabled: true, settings: true },
+    })).filter((account) => keptAlive(account) && sessionOf(account.settings)?.deviceId === device.id);
+    if (!accounts.length) return false;
+    const ids = accounts.map((account) => account.id);
+    const [checks, published, waiting] = await Promise.all([
+      this.prisma.extensionLoginCheck.findMany({
+        where: { platformAccountId: { in: ids }, createdAt: { gte: new Date(now.getTime() - CHECK_HISTORY_DAYS * 24 * HOUR_MS) } },
+        orderBy: { createdAt: 'desc' },
+        select: { platformAccountId: true, status: true, verifyOnly: true, createdAt: true, message: true },
+      }),
+      this.lastPublished(ids),
+      this.waitingPosts(device.ownerId, ids),
+    ]);
+    const history = new Map<string, typeof checks>();
+    for (const check of checks) history.set(check.platformAccountId, [...(history.get(check.platformAccountId) ?? []), check]);
+    await this.noteHeld(device.ownerId, accounts.filter(signedOut).map((account) => ({ id: account.id, last: history.get(account.id)?.find((check) => FINISHED.has(check.status)) })), now);
+    if (await this.prisma.extensionLoginCheck.count({ where: { deviceId: device.id, status: { in: [...PENDING] } } })) return false;
+    const next = accounts
+      .map((account) => ({ account, plan: keepAlivePlan({ now, intervalHours, checks: history.get(account.id) ?? [],
+        lastPublishedAt: published.get(account.id), signedOut: signedOut(account), postsWaiting: (waiting.get(account.id) ?? 0) > 0 }) }))
+      .filter(({ plan }) => plan.due)
+      .sort((a, b) => a.plan.dueAt!.getTime() - b.plan.dueAt!.getTime())[0];
+    return Boolean(next && await this.queueRun(device, next.account.id, next.plan.verifyOnly));
   }
 
   /** Queues one run under the same lock as a manual Test, unless a check got there first. */
