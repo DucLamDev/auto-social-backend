@@ -202,7 +202,12 @@ Bài đạt từ 7/10. Ở Content đợi duyệt:
 - bản sửa vẫn chưa đạt mà **điểm thấp hơn bản cũ** thì không lưu: giữ bản cũ, `aiRevision` báo `failed` kèm lý do;
 - lần chấm lại biết điểm cũ ("AI chấm X/10") và các mục bạn yêu cầu sửa: AI chấm kiểm các mục đó trước, sửa xong mà không
   hỏng chỗ khác thì điểm phải cao hơn điểm cũ, và không đòi làm ngược lại mục đã sửa;
-- bạn sửa tay trong lúc AI đang viết thì giữ bản bạn sửa.
+- bạn sửa tay trong lúc AI đang viết thì giữ bản bạn sửa;
+- **nhận xét của admin** (từ 1.39.0): ADMIN ghi nhận xét dưới từng bài bằng `POST /api/v1/content-variants/{id}/comments`
+  (`body`, tối đa 2.000 ký tự, tối đa 100 nhận xét mỗi bài) và xoá bằng
+  `DELETE /api/v1/content-variants/{id}/comments/{commentId}`. `GET /api/v1/content-variants` trả kèm `comments`
+  (cũ trước, có `author.displayName` và `createdAt`). EDITOR, VIEWER chỉ đọc. Nhận xét để người duyệt đọc; AI viết lại
+  không đọc nhận xét.
 
 **Gợi ý chiến dịch** (từ backend 1.23.0): `POST /api/v1/ai/campaign-suggestions` với `platformSlugs` (1–50), tuỳ chọn
 `hint` (tối đa 300 ký tự) và `aiProvider`. Trả về 4 gợi ý `{ name, brief, angle, whyEffective, platformFit }`, mỗi gợi ý dùng được cho tất cả nền tảng đã chọn, dựa trên hồ sơ
