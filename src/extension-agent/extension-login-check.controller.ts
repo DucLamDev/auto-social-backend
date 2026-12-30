@@ -24,10 +24,14 @@ class ClaimChecksDto {
   @IsUrl({ require_protocol: true, require_tld: false, protocols: ['http', 'https'] }, { each: true })
   @MaxLength(2048, { each: true }) allowedOrigins?: string[];
 }
-class LoginResultDto {
+export class LoginResultDto {
   @IsIn(['AUTHENTICATED', 'NEEDS_ACTION', 'FAILED']) outcome!: string;
   @IsOptional() @IsString() @MaxLength(500) message?: string;
   @IsOptional() @IsString() @MaxLength(200) detectedUsername?: string;
+  // The next three only come with a check that carried `acceptAnyAccount`.
+  @IsOptional() @IsBoolean() otherAccount?: boolean;
+  @IsOptional() @IsString() @MaxLength(2048) detectedProfileUrl?: string;
+  @IsOptional() @IsBoolean() sessionOnly?: boolean;
   @IsOptional() @IsBoolean() googleBlocked?: boolean;
 }
 @Controller('extension/login-checks')

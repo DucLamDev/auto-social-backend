@@ -24,6 +24,11 @@ export interface ExtensionSession {
   loginUsername: string;
   discoverIdentity?: boolean;
   allowIdentityByEmail?: boolean;
+  /**
+   * Connected on the session alone: the last login check found the site signed in
+   * but no account name to read. Posting then needs a signed-in page, not a name.
+   */
+  sessionOnly?: boolean;
   allowedOrigins?: string[];
 }
 /**

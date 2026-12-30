@@ -5,7 +5,7 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { CredentialsService } from '../credentials/credentials.service';
 import { freshTotp } from '../auth/totp-provider';
-import { isRegistrationPage, loginName, movedUrl, object, sessionOf, sessionScope } from './extension-account-session.service';
+import { isRegistrationPage, loginName, movedUrl, object, sessionOf, sessionScope, type ExtensionSession } from './extension-account-session.service';
 import type { AuthenticatedDevice } from './extension-agent.service';
 import { ExtensionAuthStepDto } from './extension-agent.dto';
 import { extensionFlowAudit } from '../connectors/extension/extension-flow-audit';
@@ -21,6 +21,31 @@ export function loginSession(settings: unknown, method = 'configured') {
   return { ...base, provider: method as 'password' | 'google', autoLogin: base.autoLogin && config.available === true,
     autoTotp: config.autoTotp === true, loginUsername: String(config.username ?? ''),
     loginUrl: movedUrl(String(config.loginUrl || base.loginUrl || base.origin)) };
+}
+
+/** What the extension saw at the end of a login check. */
+export interface LoginResult {
+  outcome: string;
+  message?: string;
+  detectedUsername?: string;
+  /** Signed in as `detectedUsername`, which is not the account this entry was set up for. */
+  otherAccount?: boolean;
+  /** Own profile page of that account, when the page links to it. */
+  detectedProfileUrl?: string;
+  /** Signed in for certain, but the page shows no account name. */
+  sessionOnly?: boolean;
+  googleBlocked?: boolean;
+}
+
+const handleOf = (value: unknown) => typeof value === 'string' ? value.normalize('NFKC').trim().replace(/^@/, '').toLowerCase() : '';
+
+/** The signed-in account's own page, kept only when it is on this account's site. */
+function ownProfileUrl(session: ExtensionSession, raw?: string): string {
+  try {
+    const url = new URL(raw ?? '');
+    return url.protocol === 'https:' && !url.username && !url.password && [session.origin, ...(session.allowedOrigins ?? [])].includes(url.origin)
+      ? `${url.origin}${url.pathname}` : '';
+  } catch { return ''; }
 }
 
 @Injectable()
@@ -123,7 +148,9 @@ export class ExtensionLoginCheckService {
     if (!won.count) return null;
     const target = object(object(check.account.settings).extensionLoginTarget);
     return { kind: 'LOGIN_CHECK', jobId: check.id, targetOrigin: auth.origin, openUrl: movedUrl(typeof target.url === 'string' ? target.url : auth.origin),
-      auth: check.verifyOnly ? { ...auth, autoLogin: false, autoTotp: false } : auth,
+      // Any signed-in account counts as connected (see `result`). The flag tells the extension
+      // that this server takes the fields for it; every check looks for the account name again.
+      auth: { ...auth, ...(check.verifyOnly ? { autoLogin: false, autoTotp: false } : {}), acceptAnyAccount: true, sessionOnly: false },
       account: { id: check.account.id, name: check.account.name, platform: check.account.platform.name },
       recipe: { engine: target.engine ?? object(check.account.settings).extensionEngine ?? 'generic', workflow: 'login' },
       uiRecovery: { enabled: this.config?.get<boolean>('EXTENSION_UI_RECOVERY_ENABLED') === true } };
@@ -159,15 +186,24 @@ export class ExtensionLoginCheckService {
     return freshTotp(secret.totpSecret);
   }
 
-  async result(device: AuthenticatedDevice, id: string, dto: { outcome: string; message?: string; detectedUsername?: string; googleBlocked?: boolean }) {
+  /**
+   * Records what a login check found. A platform this Chrome is signed in to is
+   * connected, whichever account it is: the entry then takes over the account that
+   * was found, so posts are checked against it. The exception is an account another
+   * active entry of the platform already uses: every campaign would be posted twice.
+   */
+  async result(device: AuthenticatedDevice, id: string, dto: LoginResult) {
     const { check, auth } = await this.active(device, id);
-    const success = dto.outcome === 'AUTHENTICATED';
-    if (success && auth.discoverIdentity && !auth.profileUrl && !dto.detectedUsername?.trim()) throw new BadRequestException('No account identity was detected');
-    const status = success ? 'AUTHENTICATED' : 'NEEDS_ACTION';
-    const message = check.verifyOnly && dto.message?.includes('chưa bật tự đăng nhập hoặc còn thiếu thông tin xác thực')
-      ? 'Chưa nhận diện được phiên đăng nhập sẵn có trong Chrome này. Mở nền tảng, đăng nhập đúng tài khoản rồi bấm “Tôi đã đăng nhập · Kiểm tra”. Lượt kiểm tra này không thử mật khẩu hoặc mã 2FA.'
-      : dto.message;
-    await this.prisma.$transaction(async tx => {
+    const signedIn = dto.outcome === 'AUTHENTICATED';
+    const detected = dto.detectedUsername?.trim() ?? '';
+    const otherAccount = signedIn && dto.otherAccount === true && detected !== '';
+    const unnamed = signedIn && dto.sessionOnly === true && detected === '';
+    if (signedIn && auth.discoverIdentity && !auth.profileUrl && !detected && !unnamed) throw new BadRequestException('No account identity was detected');
+    const status = await this.prisma.$transaction(async tx => {
+      const holder = otherAccount || unnamed ? await this.entryHolding(tx, device, check, unnamed ? undefined : detected) : undefined;
+      const success = signedIn && !holder;
+      const status = success ? 'AUTHENTICATED' : 'NEEDS_ACTION';
+      const message = this.resultMessage(dto, { detected, expected: auth.expectedUsername, verifyOnly: check.verifyOnly, otherAccount, unnamed, holder });
       const won = await tx.extensionLoginCheck.updateMany({ where: { id, status: 'RUNNING' }, data: { status, message: message?.slice(0, 500) ?? null,
         detectedUsername: dto.detectedUsername?.slice(0, 200), finishedAt: new Date() } });
       if (!won.count) throw new BadRequestException('Login check already completed');
@@ -201,11 +237,14 @@ export class ExtensionLoginCheckService {
           ...(routed ? { settings: settings as Prisma.InputJsonObject } : {}),
         } });
       }
-      if (success && (auth.discoverIdentity || auth.allowIdentityByEmail) && dto.detectedUsername?.trim()) {
-        const username = dto.detectedUsername.trim();
-        await tx.platformAccount.update({ where: { id: check.platformAccountId }, data: { username,
-          settings: { ...settings, extensionSession: { ...sessionOf(settings), expectedUsername: username, discoverIdentity: false,
-            profileUrl: username.toLowerCase() === auth.expectedUsername.toLowerCase() ? auth.profileUrl : '' } } } });
+      if (success && (auth.discoverIdentity || auth.allowIdentityByEmail || otherAccount) && detected) {
+        // An account that posts another way (API, by hand) keeps its own username: only its Chrome session changed.
+        await tx.platformAccount.update({ where: { id: check.platformAccountId }, data: { ...(otherAccount && settings.delivery !== 'extension' ? {} : { username: detected }),
+          settings: { ...settings, extensionSession: { ...sessionOf(settings), expectedUsername: detected, discoverIdentity: false, sessionOnly: false,
+            profileUrl: otherAccount ? ownProfileUrl(auth, dto.detectedProfileUrl) : detected.toLowerCase() === auth.expectedUsername.toLowerCase() ? auth.profileUrl : '' } } } });
+      } else if (success && unnamed !== (auth.sessionOnly === true)) {
+        await tx.platformAccount.update({ where: { id: check.platformAccountId }, data: {
+          settings: { ...settings, extensionSession: { ...sessionOf(settings), sessionOnly: unnamed } } } });
       }
       if (!success && dto.googleBlocked && auth.provider === 'google') {
         const pending = await tx.extensionLoginCheck.findMany({ where: { batchId: check.batchId, deviceId: device.id, status: 'QUEUED' }, include: { account: { select: { settings: true } } } });
@@ -216,7 +255,38 @@ export class ExtensionLoginCheckService {
         await tx.extensionLoginCheck.updateMany({ where: { id: { in: shared }, status: 'QUEUED' },
           data: { status: 'NEEDS_ACTION', message: 'Google cần xác minh ở một lần kiểm tra trước; đã dừng các lần đăng nhập dùng chung Google trong đợt này.', finishedAt: new Date() } });
       }
+      return status;
     });
     return { status };
+  }
+
+  /**
+   * The other active entry of the same platform that already posts as the signed-in
+   * account: by name, or (no name to read) any entry signed in on the same Chrome,
+   * which holds one account per site.
+   */
+  private async entryHolding(tx: Prisma.TransactionClient, device: AuthenticatedDevice,
+    check: { platformAccountId: string; account: { platformId: string; settings: unknown } }, detected?: string) {
+    // Two Chrome devices can report at the same moment: the second has to see what the first took over.
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${device.ownerId}, 7302))::text`;
+    const others = await tx.platformAccount.findMany({ where: { ownerId: device.ownerId, platformId: check.account.platformId, enabled: true, id: { not: check.platformAccountId } },
+      select: { name: true, username: true, settings: true } });
+    return others.find(other => {
+      const session = sessionOf(other.settings);
+      if (detected !== undefined) return [other.username, session?.expectedUsername].some(name => handleOf(name) === handleOf(detected));
+      return session?.deviceId === device.id && sessionScope(other.settings) === sessionScope(check.account.settings);
+    });
+  }
+
+  private resultMessage(dto: LoginResult, found: { detected: string; expected: string; verifyOnly: boolean; otherAccount: boolean; unnamed: boolean; holder?: { name: string } }) {
+    const at = (name: string) => `@${name.trim().replace(/^@/, '').slice(0, 80)}`;
+    if (found.holder) {
+      return `${found.unnamed ? `Chrome đã đăng nhập nhưng trang không hiện tên tài khoản, mà mục “${found.holder.name}” của cùng nền tảng cũng dùng Chrome này.` : `Chrome đang đăng nhập ${at(found.detected)}, là tài khoản mục “${found.holder.name}” đang dùng.`} Hai mục chung một tài khoản thì mỗi chiến dịch sẽ đăng hai lần. Muốn dùng cả hai, gán mục này cho hồ sơ Chrome khác đã đăng nhập một tài khoản khác; không thì tắt một mục.`;
+    }
+    if (found.otherAccount) return `Đã đăng nhập bằng ${at(found.detected)}${handleOf(found.expected) && handleOf(found.expected) !== handleOf(found.detected) ? ` (trước đây mục này ghi ${at(found.expected)})` : ''}. Từ giờ bài của mục này đăng bằng ${at(found.detected)}. Chưa kiểm tra quyền đăng bài.`;
+    if (found.unnamed) return 'Đã đăng nhập, nhưng trang không hiện tên tài khoản. Bài của mục này sẽ đăng bằng tài khoản đang đăng nhập trong Chrome. Chưa kiểm tra quyền đăng bài.';
+    return found.verifyOnly && dto.message?.includes('chưa bật tự đăng nhập hoặc còn thiếu thông tin xác thực')
+      ? 'Chưa nhận diện được phiên đăng nhập sẵn có trong Chrome này. Mở nền tảng, đăng nhập (tài khoản nào cũng được) rồi bấm “Tôi đã đăng nhập · Kiểm tra”. Lượt kiểm tra này không thử mật khẩu hoặc mã 2FA.'
+      : dto.message;
   }
 }
