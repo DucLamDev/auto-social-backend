@@ -72,6 +72,8 @@ const CLOUDFLARE_WAIT_MS = 20_000;
 const VISIBLE_AUTH_STEPS = ['accountMenu', 'google', 'openLogin', 'sso'];
 // An unrecognized signed-in page is given this long before the profile page is opened.
 const PROFILE_CHECK_AFTER_MS = 2_000;
+// Then the site's account menu is opened once: "Sign out" in it proves the session.
+const ACCOUNT_MENU_AFTER_MS = 2_500;
 // One page probe during sign-in. A page still loading (slow site, proxy) gets more probes within the sign-in deadline.
 const AUTH_PROBE_TIMEOUT_MS = 8_000;
 const LOG_LIMIT = 20;
@@ -226,8 +228,12 @@ async function report(task, outcome, extra = {}) {
   }
   try {
     if (task.job.kind === 'LOGIN_CHECK') {
+      // The account fields go only to a server that announced it takes them (`acceptAnyAccount`).
+      const found = task.job.auth.acceptAnyAccount !== true ? {} : extra.otherAccount
+        ? { otherAccount: true, ...(extra.profileUrl ? { detectedProfileUrl: String(extra.profileUrl).slice(0, 2048) } : {}) }
+        : extra.sessionOnly ? { sessionOnly: true } : {};
       await api(`login-checks/${task.job.jobId}/result`, { outcome, message: extra.message,
-        detectedUsername: extra.detectedUsername, googleBlocked: extra.googleBlocked });
+        detectedUsername: extra.detectedUsername, googleBlocked: extra.googleBlocked, ...found });
     } else await api(`tasks/${task.job.jobId}/result`, taskResult(outcome, extra));
     await log({ jobId: task.job.jobId, account: task.job.account.name, platform: task.job.account.platform, outcome, ...extra });
     return true;
@@ -403,6 +409,12 @@ async function authenticateTask(task) {
     tickSoon();
     return false;
   };
+  const signedIn = async found => {
+    await report(current, 'AUTHENTICATED', found);
+    await setTask(task.tabId, null);
+    await closeLoginCheckTabs(task.tabId, current?.authTabId);
+    return false;
+  };
   try {
     while (Date.now() < current.authDeadline) {
       current = (await getTasks())[task.tabId];
@@ -451,7 +463,13 @@ async function authenticateTask(task) {
       // A step that crashed in the page returns nothing; treat it like an
       // unrecognized page instead of waiting silently for the whole deadline.
       const unrecognized = result?.state === 'unknown' || !result?.state;
-      const profileUrl = task.job.auth.profileUrl;
+      // A login check that takes any account: the site is signed in, only no name was found (yet).
+      // Seen once is enough for this check: an account menu may close again by itself.
+      if (result?.signedIn === true && !current.authSessionSeen) { current = { ...current, authSessionSeen: true }; await setTask(task.tabId, current); }
+      const unnamedSession = task.job.kind === 'LOGIN_CHECK' && task.job.auth.acceptAnyAccount === true && current.authSessionSeen === true;
+      const sessionOnly = { sessionOnly: true, message: 'Đã đăng nhập, nhưng trang không hiện tên tài khoản. Chưa kiểm tra quyền đăng bài.' };
+      // An entry connected on the session alone has no profile of its own: the site's home page shows the session.
+      const profileUrl = task.job.auth.sessionOnly ? task.job.auth.origin : task.job.auth.profileUrl;
       let profileOrigin = '';
       try { profileOrigin = profileUrl ? new URL(profileUrl).origin : ''; } catch { /* invalid URL: skip */ }
       const profileUsable = Boolean(profileOrigin) && [task.job.targetOrigin, ...(task.job.auth.allowedOrigins ?? [])].includes(profileOrigin);
@@ -481,11 +499,20 @@ async function authenticateTask(task) {
           await new Promise(resolve => setTimeout(resolve, 2_000));
           continue;
         }
+        if (result?.accountButton && !current.authMenuOpened && current.authUnknownSince && Date.now() - current.authUnknownSince > ACCOUNT_MENU_AFTER_MS) {
+          current = { ...current, authMenuOpened: true, authUnknownSince: null };
+          await setTask(task.tabId, current);
+          try { await chrome.scripting.executeScript({ target: { tabId }, func: accountAuthStep, args: [{ job: task.job, action: 'accountMenu', expectedPageUrl: result.url }], injectImmediately: true }); } catch { /* the page moved on: probed again */ }
+          await new Promise(resolve => setTimeout(resolve, 1_000));
+          continue;
+        }
         if (current.authUnknownSince && Date.now() - current.authUnknownSince > AUTH_HINT_AFTER_MS && (!profileUsable || current.authProfileVisited)) {
           const helped = await askAuthHint(current, tabId);
           if (helped) { current = helped; await new Promise(resolve => setTimeout(resolve, 1_000)); continue; }
         }
-        if (task.job.kind === 'LOGIN_CHECK' && current.authUnknownSince && Date.now() - current.authUnknownSince > 8_000) return stop('Trang đã tải nhưng chưa nhận diện được form đăng nhập hoặc đúng tài khoản. Cần cập nhật luồng của nền tảng này.');
+        if (task.job.kind === 'LOGIN_CHECK' && current.authUnknownSince && Date.now() - current.authUnknownSince > 8_000) {
+          return unnamedSession ? signedIn(sessionOnly) : stop('Trang đã tải nhưng chưa nhận diện được form đăng nhập hoặc phiên đã đăng nhập. Cần cập nhật luồng của nền tảng này.');
+        }
         if (!current.authUnknownSince) { current = { ...current, authUnknownSince: Date.now() }; await setTask(task.tabId, current); }
       } else if (current.authUnknownSince) { current = { ...current, authUnknownSince: null }; await setTask(task.tabId, current); }
       if (result?.state === 'cloudflare') {
@@ -510,10 +537,8 @@ async function authenticateTask(task) {
           try { await api(`${authHintBase(task)}/${current.aiHintId}/confirm`, { selector: current.aiIdentitySelector }); } catch { /* the next run asks again */ }
         }
         if (task.job.kind === 'LOGIN_CHECK') {
-          await report(current, 'AUTHENTICATED', { message: 'Đã xác nhận phiên đăng nhập. Chưa kiểm tra quyền đăng bài.', detectedUsername: result.detectedUsername });
-          await setTask(task.tabId, null);
-          await closeLoginCheckTabs(task.tabId, current.authTabId);
-          return false;
+          return signedIn({ message: 'Đã xác nhận phiên đăng nhập. Chưa kiểm tra quyền đăng bài.', detectedUsername: result.detectedUsername,
+            ...(result.otherAccount ? { otherAccount: true, profileUrl: result.profileUrl } : {}) });
         }
         if (tabId !== task.tabId || !current.authReturning) {
           if (tabId !== task.tabId) { try { await chrome.tabs.remove(tabId); } catch { /* popup closed */ } }
@@ -530,7 +555,7 @@ async function authenticateTask(task) {
         }
       } else if (result?.state === 'mismatch') {
         const detected = String(result.detectedUsername ?? '').trim().slice(0, 80);
-        return stop(`Chrome đang đăng nhập tài khoản khác${detected ? ` (@${detected.replace(/^@/, '')})` : ''}, không phải tài khoản đã cấu hình${task.job.auth.expectedUsername ? ` (@${String(task.job.auth.expectedUsername).replace(/^@/, '')})` : ''}. Đúng là tài khoản cần dùng thì sửa Username và URL hồ sơ ở Phiên Chrome / 2FA; chưa điền hoặc đăng bài.`, 'ACCOUNT_MISMATCH', false, false, result.detectedUsername);
+        return stop(`Chrome đang đăng nhập tài khoản khác${detected ? ` (@${detected.replace(/^@/, '')})` : ''}, không phải tài khoản đã cấu hình${task.job.auth.expectedUsername ? ` (@${String(task.job.auth.expectedUsername).replace(/^@/, '')})` : ''}. Đúng là tài khoản cần dùng thì ${task.job.kind === 'LOGIN_CHECK' ? 'sửa Username và URL hồ sơ ở Phiên Chrome / 2FA' : 'bấm kiểm tra đăng nhập trên web để mục này chuyển sang tài khoản đó, rồi giao lại bài'}; chưa điền hoặc đăng bài.`, 'ACCOUNT_MISMATCH', false, false, result.detectedUsername);
       } else if (result?.state === 'challenge') {
         return stop(result.message, 'AUTH_REQUIRED', false, result.googleBlocked === true);
       } else if (['identifier', 'password', 'totp', 'google', 'chooser', 'alternate', 'totpChoice', 'openLogin', 'sso', 'accountMenu', 'usePassword'].includes(result?.state)) {
@@ -545,6 +570,7 @@ async function authenticateTask(task) {
           const helped = await askAuthHint(current, tabId);
           if (helped) { current = helped; await new Promise(resolve => setTimeout(resolve, 1_000)); continue; }
         }
+        if (attempted && Date.now() - attempted > 15_000 && result.state === 'accountMenu' && unnamedSession) return signedIn(sessionOnly);
         if (attempted && Date.now() - attempted > 15_000) return stop(result.state === 'accountMenu'
           ? 'Trang đã đăng nhập nhưng tiện ích chưa mở được menu để xác nhận đúng hồ sơ. Chưa thử lại mật khẩu.'
           : `Bước đăng nhập chưa được chấp nhận (${result.state} tại ${new URL(result.url).origin}${new URL(result.url).pathname}); không tự thử lặp mật khẩu hoặc mã TOTP.`);
@@ -572,8 +598,8 @@ async function authenticateTask(task) {
           }
           finally { payload = undefined; }
         }
-      } else if (!current.authLoginOpened && !current.authReturning && task.job.auth.autoLogin
-        && !(unrecognized && profileUsable && !current.authProfileVisited)
+      } else if (!current.authLoginOpened && !current.authReturning && task.job.auth.autoLogin && !unnamedSession
+        && !(unrecognized && profileUsable && !current.authProfileVisited) && !(result?.accountButton && !current.authMenuOpened)
         && !Object.keys(current.authSteps ?? {}).some(step => step !== 'accountMenu')) {
         // Only use the configured login URL before authentication starts. SSO
         // callbacks can briefly be blank; navigating here would cancel them.
@@ -916,7 +942,7 @@ async function verifyOwnIdentity(task) {
     return result;
   };
   let identity = await probe();
-  if (identity?.state === 'accountMenu') {
+  if (identity?.state === 'accountMenu' || identity?.accountButton) {
     await probe('accountMenu');
     await new Promise(resolve => setTimeout(resolve, 500));
     identity = await probe();

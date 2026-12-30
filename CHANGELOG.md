@@ -1,6 +1,22 @@
 # Nhật ký thay đổi
 Mỗi lần sửa (mỗi Pull Request): tăng VERSION (sửa lỗi → số cuối, tính năng → số giữa) và thêm đúng một mục mới ở đầu
 danh sách, theo mẫu bên dưới. Hàng chờ gộp tự đổi sang số kế tiếp khi hai nhánh cùng lấy một số.
+## 1.40.0 · 30/12/2026
+### Tính năng: đăng nhập tài khoản nào cũng tính là đã kết nối (tiện ích 1.21.0)
+- **Tài khoản khác tên đã cấu hình:** trước đây kiểm tra đăng nhập báo "Cần thao tác". Nay đăng nhập thành công là đạt. Mục
+  đó chuyển sang tài khoản đang đăng nhập (tên và link hồ sơ) và ghi rõ "Đã đăng nhập bằng @… (trước đây mục này ghi @…)".
+  Kênh đã có cấu hình đăng qua tiện ích thì chuyển **Đã kết nối**.
+- **Trang đã đăng nhập nhưng không đọc được tên** (SlideShare, Substack, Warrior Forum, AWS…) cũng đạt. Bằng chứng là trang
+  có "Đăng xuất" và không có nút đăng nhập; tiện ích tự mở menu tài khoản một lần để tìm. Chỉ thấy nút tài khoản, hoặc chỉ
+  không thấy nút đăng nhập, thì chưa đủ (Ubiquiti, Reddit hiện nút tài khoản với cả khách).
+- **Khi đăng bài** vẫn kiểm đúng tài khoản mục đó đang ghi. Chrome đổi sang tài khoản khác thì bài dừng lại; bấm kiểm tra
+  đăng nhập để mục đó chuyển theo. Mục không đọc được tên thì chỉ cần trang đang đăng nhập.
+- **Hai mục cùng nền tảng không nhận chung một tài khoản**, vì mỗi chiến dịch sẽ đăng hai lần: mục sau báo "Cần thao tác" kèm
+  tên mục đang dùng tài khoản đó.
+- Reddit: nhận đúng tài khoản qua nút "Sửa hồ sơ avatar", "Sửa hồ sơ banner" ở trang hồ sơ của chính mình.
+- Level1Techs, DZone: tiêu đề bài có chữ "passkey" không còn bị hiểu là trang đòi xác minh thiết bị.
+- Cần nạp lại tiện ích 1.21.0. Tiện ích cũ vẫn chạy như trước với máy chủ mới, và ngược lại.
+
 ## 1.39.0 · 18/12/2026
 ### Tính năng: nhận xét của admin dưới từng bài ở Content đợi duyệt
 - Bảng mới `content_variant_comments` (migration `20261218090000_content_variant_comments`): mỗi nhận xét gắn với một bài
