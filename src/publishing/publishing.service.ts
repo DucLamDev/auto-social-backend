@@ -1,4 +1,5 @@
 import { EXTENSION_CONNECTOR_KEY, effectiveConnectorKey } from '../connectors/extension/extension-delivery';
+import { SESSION_KEEPALIVE_SETTING_KEY, keepAliveHoursOf } from '../extension-agent/session-keepalive-setting';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import {
   AccountStatus,
@@ -187,7 +188,7 @@ export function assertPublishAccountReady(account: {
   enabled: boolean;
   status: AccountStatus;
   platform: { enabled: boolean };
-}): void {
+}, options: { waitForSignIn?: boolean } = {}): void {
   if (!account.platform.enabled) {
     throw new ConnectorError(
       ErrorCode.CONNECTOR_NEEDS_ACTION,
@@ -202,7 +203,11 @@ export function assertPublishAccountReady(account: {
       false,
     );
   }
-  if (account.status !== AccountStatus.CONNECTED) {
+  // A Chrome-delivered post is only parked here for Chrome to take. While the session keep-alive is
+  // on, the post of a Chrome account it could not sign in again waits for that sign-in instead of
+  // failing (ExtensionAgentService does not hand it out until the account is connected again).
+  const waits = options.waitForSignIn === true && account.status === AccountStatus.RECONNECT_REQUIRED;
+  if (account.status !== AccountStatus.CONNECTED && !waits) {
     throw new ConnectorError(
       ErrorCode.PLATFORM_AUTH_FAILED,
       'Platform account is not connected and ready to publish',
@@ -218,12 +223,12 @@ export function assertFreshPublishAuthorization(loaded: {
   platformEnabled: boolean;
   platformMode: PlatformMode;
   account: { settings: Record<string, unknown>; credentials: Record<string, unknown> };
-}): void {
+}, options: { waitForSignIn?: boolean } = {}): void {
   assertPublishAccountReady({
     enabled: loaded.enabled,
     status: loaded.status,
     platform: { enabled: loaded.platformEnabled },
-  });
+  }, { waitForSignIn: options.waitForSignIn === true && loaded.connectorKey === EXTENSION_CONNECTOR_KEY });
   // Extension delivery uses the operator's own signed-in Chrome; there is no stored session to check.
   if (loaded.platformMode !== PlatformMode.BROWSER_ASSISTED || loaded.connectorKey === EXTENSION_CONNECTOR_KEY) return;
   if (!hasUsableBrowserStorageState(loaded.account.credentials)) {
@@ -262,6 +267,20 @@ export class PublishingService {
     /** Absent only in isolated tests; the backstop then stays on. */
     @Optional() private readonly ai?: AiContentService,
   ) {}
+
+  /**
+   * The post of a Chrome-delivered account the session keep-alive could not sign in again is
+   * parked for Chrome and waits for the sign-in (it goes out once a check signs in). With the
+   * keep-alive off it fails here as before.
+   */
+  private async waitsForSignIn(connectorKey: string | undefined, status: AccountStatus): Promise<boolean> {
+    if (connectorKey !== EXTENSION_CONNECTOR_KEY || status !== AccountStatus.RECONNECT_REQUIRED) return false;
+    const setting = await this.prisma.systemSetting.findUnique({
+      where: { key: SESSION_KEEPALIVE_SETTING_KEY },
+      select: { value: true, secret: true },
+    });
+    return keepAliveHoursOf(setting) > 0;
+  }
 
   async process(jobId: string): Promise<void> {
     const lockKey = `lock:publish:${jobId}`;
@@ -468,8 +487,8 @@ export class PublishingService {
       let deadLetter = false;
       let connectorReturnedResult = false;
       try {
-        assertPublishAccountReady(job.platformAccount);
         const connectorKey = effectiveConnectorKey(job.platformAccount.platform.connectorKey || platform, job.platformAccount.settings);
+        assertPublishAccountReady(job.platformAccount, { waitForSignIn: await this.waitsForSignIn(connectorKey, job.platformAccount.status) });
         const connector = this.registry.get(connectorKey);
         const variant = job.target.contentVariant;
         assertVariantApproved(variant.status, variant, this.ai?.approvalEnabled() ?? true);
@@ -501,7 +520,7 @@ export class PublishingService {
         // make an authorization failure safe to reconcile instead of replaying
         // a possibly accepted request.
         const loadedAccount = await this.connectorAccounts.load(job.platformAccountId);
-        assertFreshPublishAuthorization(loadedAccount);
+        assertFreshPublishAuthorization(loadedAccount, { waitForSignIn: await this.waitsForSignIn(loadedAccount.connectorKey, loadedAccount.status) });
         if (loadedAccount.connectorKey !== connectorKey) {
           throw new ConnectorError(
             ErrorCode.CONNECTOR_NEEDS_ACTION,

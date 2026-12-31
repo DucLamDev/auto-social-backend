@@ -149,6 +149,29 @@ describe('ExtensionAgentService', () => {
     const query = (prisma.publishJob.findFirst.mock.calls[0] as [{ where: Record<string, unknown> }])[0];
     expect(query.where).toMatchObject({ platformAccountId: { notIn: ['busy-1', 'busy-2'] }, target: { campaign: { ownerId: device.ownerId } } });
   });
+
+  it('keeps the posts of an account the keep-alive could not sign in waiting: never claimed, not counted as waiting', async () => {
+    const { prisma, campaignStatus, storage } = setup();
+    const keepAlive = { heldAccountIds: jest.fn().mockResolvedValue(new Set(['held'])) };
+    const service = new ExtensionAgentService(prisma as unknown as PrismaService, campaignStatus as unknown as CampaignStatusService,
+      storage as unknown as StorageService, undefined, undefined, keepAlive as never);
+    const session = { deviceId: 'dev-1', expectedUsername: 'vpsttt', origin: 'https://voz.vn' };
+    const accounts = [
+      { id: 'held', status: 'RECONNECT_REQUIRED', settings: { ...settings, extensionSession: session } },
+      { id: 'free', status: 'CONNECTED', settings: { ...settings, extensionTargetUrl: 'https://forum.directadmin.com/forums/a.1/post-thread', extensionSession: { ...session, origin: 'https://forum.directadmin.com' } } },
+    ];
+    prisma.platformAccount.findMany.mockResolvedValue(accounts);
+    prisma.publishJob.findFirst.mockResolvedValue(null);
+
+    await service.claim(device, [], ['xenforo'], 1);
+    expect(keepAlive.heldAccountIds).toHaveBeenCalledWith(accounts);
+    const query = (prisma.publishJob.findFirst.mock.calls[0] as [{ where: Record<string, unknown> }])[0];
+    expect(query.where.platformAccountId).toEqual({ notIn: ['held'] });
+
+    await service.heartbeat(device);
+    const waiting = (prisma.publishJob.count.mock.calls.at(-1) as [{ where: Record<string, unknown> }])[0];
+    expect(waiting.where.platformAccountId).toEqual({ in: ['free'] });
+  });
   it('stores only the token hash and authenticates by it', async () => {
     const { service, prisma } = setup();
     prisma.extensionDevice.create.mockImplementation(({ data }: { data: { tokenHash: string } }) => Promise.resolve({ id: 'dev-1', name: 'Chrome', createdAt: new Date(), hash: data.tokenHash }));
