@@ -10,6 +10,9 @@ PostgreSQL là nguồn sự thật. Prisma schema ở `prisma/schema.prisma`; mi
   `ContentVariant.aiRevision` (JSON, có thể trống) giữ lần "viết lại bằng AI" gần nhất: `status`
   generating/done/failed, `instruction`, `startedAt`, `finishedAt`, `error`; migration
   `20261104160000_content_variant_ai_revision`.
+  `ContentVariantComment` là nhận xét của admin dưới từng bài ở Content đợi duyệt: `variantId` (xoá theo bài), `authorId`
+  (để trống khi tài khoản người viết bị xoá), `body`, `createdAt`, chỉ mục `(variantId, createdAt)`; migration
+  `20261218090000_content_variant_comments`.
 - Delivery: `Campaign`, `CampaignTarget`, `PublishJob`, `PublishAttempt`, `PublishedPost`.
   `Campaign.automationErrorDetail` (JSON, có thể trống) giữ nguyên nhân lần chạy AI gần nhất bị lỗi: `code`, `message`,
   `platform`, `platformName`, `provider`, `at`; được xoá khi chạy lại; migration `20261106090000_campaign_automation_error_detail`.
@@ -31,7 +34,7 @@ Quan hệ quan trọng:
 ```text
 User 1──N PlatformAccount       Platform 1──N PlatformAccount
 User 1──N ContentSource 1──N SourceArticle 0..1──1 Content
-Content 1──N ContentVariant
+Content 1──N ContentVariant 1──N ContentVariantComment
 Campaign 1──N CampaignTarget 1──N PublishJob 1──N PublishAttempt
 PublishJob 0..1──1 PublishedPost
 ```

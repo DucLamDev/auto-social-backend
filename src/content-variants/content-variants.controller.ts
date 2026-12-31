@@ -6,9 +6,10 @@ import { AI_PROVIDER_IDS, AiProvider } from '../ai/ai-provider';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
-import { ApiCreatedEnvelope, ApiOkEnvelope, ContentVariantContractDto } from '../common/swagger/api-contract.dto';
+import { ApiCreatedEnvelope, ApiOkEnvelope, ContentVariantContractDto, VariantCommentContractDto } from '../common/swagger/api-contract.dto';
 import { ContentVariantsService } from './content-variants.service';
 import { VariantApprovalService } from './variant-approval.service';
+import { MAX_VARIANT_COMMENT_LENGTH, VariantCommentsService } from './variant-comments.service';
 import { VariantImageService } from './variant-image.service';
 import { MAX_REWRITE_INSTRUCTION_LENGTH, MAX_REWRITE_NOTE_LENGTH, MAX_REWRITE_NOTES, VariantRewriteService } from './variant-rewrite.service';
 import { CreateContentVariantDto } from './dto/create-content-variant.dto';
@@ -73,6 +74,11 @@ class RewriteVariantDto {
   @IsOptional() @IsIn(AI_PROVIDER_IDS) aiProvider?: AiProvider;
 }
 
+class CreateVariantCommentDto {
+  @ApiProperty({ description: 'The admin\'s note under the post; surrounding spaces are trimmed, blank is refused.', maxLength: MAX_VARIANT_COMMENT_LENGTH })
+  @IsString() @MaxLength(MAX_VARIANT_COMMENT_LENGTH) body!: string;
+}
+
 @ApiTags('content-variants')
 @ApiBearerAuth()
 @Controller('content-variants')
@@ -82,6 +88,7 @@ export class ContentVariantsController {
     private readonly images: VariantImageService,
     private readonly rewrites: VariantRewriteService,
     private readonly approvals: VariantApprovalService,
+    private readonly comments: VariantCommentsService,
   ) {}
 
   @Post()
@@ -147,5 +154,19 @@ export class ContentVariantsController {
   @Roles(RoleName.ADMIN, RoleName.EDITOR)
   removeImage(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string, @Param('mediaId', ParseUUIDPipe) mediaId: string) {
     return this.images.remove(user.id, id, mediaId);
+  }
+
+  /** Adds an admin's review note under a post; the variant list returns the notes as `comments`. */
+  @Post(':id/comments')
+  @ApiCreatedEnvelope(VariantCommentContractDto)
+  @Roles(RoleName.ADMIN)
+  addComment(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: CreateVariantCommentDto) {
+    return this.comments.add(user.id, id, dto.body);
+  }
+
+  @Delete(':id/comments/:commentId')
+  @Roles(RoleName.ADMIN)
+  removeComment(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string, @Param('commentId', ParseUUIDPipe) commentId: string) {
+    return this.comments.remove(user.id, id, commentId);
   }
 }

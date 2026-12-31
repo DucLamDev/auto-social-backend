@@ -39,6 +39,68 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
   };
   let verifiedGoogleIdentity = false;
   const response = state => ({ state, url: location.href, ...(verifiedGoogleIdentity ? { verifiedGoogleIdentity: true } : {}) });
+  // A login check connects whichever account this Chrome is signed in to (the server sets
+  // `acceptAnyAccount` and takes that account over). Posting stays strict about the account,
+  // except for an entry connected on the session alone (`sessionOnly`: no name could be read).
+  const takesAny = job.kind === 'LOGIN_CHECK' && auth.acceptAnyAccount === true;
+  const sessionEnough = job.kind !== 'LOGIN_CHECK' && auth.sessionOnly === true;
+  const labelsOf = node => [node.innerText, node.value, node.getAttribute('aria-label'), node.getAttribute('title'),
+    ...[...node.querySelectorAll('img[alt]')].map(image => image.getAttribute('alt'))].map(norm).filter(Boolean);
+  const CONTROLS = 'a, button, [role="button"], [role="menuitem"], input[type="submit"], input[type="button"]';
+  const SIGN_IN = /^(?:log ?in|sign ?in|log on)(?: ?(?:\/|or|and|&) ?(?:sign ?up|register|join|create (?:an )?account))?$|^(?:log ?in|sign ?in) (?:to|with) |^continue with (?:google|facebook|apple|github|microsoft|email|phone)|^(?:đăng nhập|se connecter|connexion|s.identifier|anmelden|einloggen|iniciar sesión|accedi|entrar)(?: |$)/;
+  const SIGN_OUT = /^(?:log ?out|sign ?out|log ?off|sign ?off|đăng xuất|se déconnecter|déconnexion|abmelden|ausloggen|cerrar sesión|esci|sair)$/;
+  const ACCOUNT_MENU = /^(?:(?:open|expand|toggle|show) )?(?:(?:the|my|your) )?(?:user|account|profile|avatar) (?:options )?(?:menu|settings|dropdown|drawer)$|^user (?:profile image|profile picture|avatar)$|^(?:my|your) profile$|^(?:mở (?:rộng )?)?menu (?:người dùng|tài khoản|hồ sơ)$|^hồ sơ của (?:tôi|bạn)$|^(?:ouvrir le )?menu (?:utilisateur|du compte|du profil)$|^mon profil$/;
+  // Tags and topics can be named "login"; they are content, not controls.
+  const contentLink = node => { try { return node.tagName === 'A' && /\/(?:questions|tags|tagged|topics|posts|t)\//.test(new URL(node.href, location.href).pathname); } catch { return false; } };
+  const signInControl = node => !contentLink(node) && labelsOf(node).some(label => SIGN_IN.test(label));
+  const signInShown = () => all('input[type="password"]').some(visible) || all(CONTROLS).some(node => visible(node) && signInControl(node));
+  /**
+   * Somebody is signed in here, even when no name can be read: the page has a sign-out
+   * control and no sign-in control. A page that merely lacks a login button (a closed
+   * forum, a marketing page) or shows an account button proves nothing.
+   */
+  const sessionProved = () => {
+    if (google || signInShown()) return false;
+    const controls = all(CONTROLS);
+    const target = node => { try { const url = new URL(node.tagName === 'A' ? node.href : ''); return url.pathname + url.search; } catch { return ''; } };
+    const signOut = controls.filter(node => labelsOf(node).some(label => SIGN_OUT.test(label)) || /[/?&=](?:log[-_]?(?:out|off)|sign[-_]?out)(?:[/?&.=]|$)/i.test(target(node)));
+    // Inside a closed menu it counts only when the page has no hidden sign-in control either:
+    // some sites ship both and show one.
+    if (signOut.some(visible) || (signOut.length && !controls.some(signInControl))) return true;
+    // Parts of these sites' own pages that visitors never get.
+    const own = { 'substack.com': 'nav a[aria-label="Dashboard"]', 'community.ui.com': 'nav a[aria-label="Messages"]', 'mewe.com': '[data-testid="myworld-create-new-chat-btn"]' }[location.hostname];
+    return Boolean(own) && all(own).some(visible);
+  };
+  /**
+   * The account button of the site's own header, still closed. Some sites show it to
+   * visitors too (Reddit, Ubiquiti), so it proves nothing: its menu holds "Sign out" or "Sign in".
+   */
+  const accountButton = () => {
+    const closed = node => enabled(node) && node.getAttribute('aria-expanded') !== 'true' && !node.closest('[aria-hidden="true"]') && !(node.tagName === 'A' && node.getAttribute('href'))
+      && node.closest('header, nav, aside, [role="banner"], [role="navigation"], [class*="header" i], [class*="topbar" i], [class*="navbar" i]');
+    return all('button, [role="button"]').find(node => closed(node) && labelsOf(node).some(label => ACCOUNT_MENU.test(label)))
+      // AWS Builder Center names the button after the member; it is the last menu of the top bar.
+      ?? (job.recipe.engine === 'aws-builder' ? all('header button[aria-haspopup="true"]').filter(node => closed(node) && node.innerText.trim()).at(-1) : undefined);
+  };
+  const LABEL_ONLY = /^(?:(?:my|your|the|open) )?(?:account|profile|menu|user|settings|avatar|dashboard|home|register|sign ?up|join|tài khoản|hồ sơ|trang cá nhân|đăng ký|compte|profil)(?: (?:menu|settings|image|picture))?$/;
+  // Header parts that only exist for a signed-in visitor (XenForo, Invision, phpBB, Discourse, X, Tinhte, Discuit, DEV, Mastodon).
+  const OWN_MARKER = '.p-navgroup-link--user, .p-navgroup-link--user *, #elUserLink, #username_logged_in *, #current-user *, [data-testid="AppTabBar_Profile_Link"], [aria-label="My profile"], button.profile-button *, .navbar-profile *, #crayons-header__menu__profile__link, .navigation-bar *, .navigation-bar__profile, .compose-panel *';
+  /**
+   * Signed in under a name this entry was not set up for. Where any account will do it
+   * counts as signed in, but only when the name is the visitor's own:
+   * `session` the site's session data says so; `own` it stands in a part of the page that
+   * only signed-in visitors get; any other link needs a proved session, because a
+   * signed-out page links to other people, official accounts and even its own menu
+   * entries (/profile/…). Undefined: nobody's name.
+   */
+  const signedInAs = (name, source, href = '') => {
+    if (!takesAny && !sessionEnough) return { ...response('mismatch'), detectedUsername: name.trim().slice(0, 200) };
+    const detectedUsername = name.trim().split('\n')[0].trim().slice(0, 200);
+    if (LABEL_ONLY.test(norm(detectedUsername))) return undefined;
+    if (source !== 'session' && (loose(detectedUsername).length < 3 || signInShown() || (source !== 'own' && !sessionProved()))) return undefined;
+    return { ...response('authenticated'), detectedUsername, ...(takesAny ? { otherAccount: true, ...(href ? { profileUrl: href } : {}) } : {}) };
+  };
+  const accountMenu = () => ({ ...response('accountMenu'), ...(takesAny && sessionProved() ? { signedIn: true } : {}) });
   const challenge = (message, googleBlocked = false) => ({ state: 'challenge', message, url: location.href, googleBlocked });
   // Cloudflare's full-page check ("Just a moment…") passes by itself; the worker waits for
   // it. A CAPTCHA inside the page (reCAPTCHA, hCaptcha, Turnstile) needs a person.
@@ -84,8 +146,11 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
       return response('alternate');
     }
   }
-  if (/check your phone|tap yes|check your email|email.*verification link|security key|insert your key|passkey|mã.*(?:sms|tin nhắn)|code.*text message/i.test(text)
-    && !one(['input[name="totpPin"]', '#totpPin', 'input[name="second_factor_token"]', 'input[type="password"]', '#identifierId'])) return challenge('Nền tảng yêu cầu email, điện thoại, passkey hoặc xác nhận thiết bị; đây không phải mã TOTP.', google);
+  const DEVICE_STEP = /check your phone|tap yes|check your email|email.*verification link|security key|insert your key|passkey|mã.*(?:sms|tin nhắn)|code.*text message/i;
+  // On the site's own pages these words also stand in topic and article titles ("Should I switch to passkeys…").
+  const withoutTitles = () => all('a, article, [role="article"]').filter(visible).map(node => node.innerText.trim()).filter(Boolean).reduce((rest, title) => rest.replace(title, ' '), text);
+  if (DEVICE_STEP.test(text) && !one(['input[name="totpPin"]', '#totpPin', 'input[name="second_factor_token"]', 'input[type="password"]', '#identifierId'])
+    && (google || DEVICE_STEP.test(withoutTitles()))) return challenge('Nền tảng yêu cầu email, điện thoại, passkey hoặc xác nhận thiết bị; đây không phải mã TOTP.', google);
 
   if (!google) {
     let identity;
@@ -141,8 +206,10 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
       const emails = [...new Set(all('a[aria-label], button[aria-label]').map(node => node.getAttribute('aria-label') || '')
         .filter(label => /google/i.test(label)).map(label => /\(([^()\s]+@[^()\s]+)\)\s*$/.exec(label)?.[1]).filter(Boolean).map(norm))];
       if (emails.length === 1) {
-        if (emails[0] !== norm(auth.loginUsername)) return response('mismatch');
-        verifiedGoogleIdentity = true;
+        // An entry taken over by another Google account is named after its address.
+        const takenOver = norm(auth.expectedUsername).includes('@');
+        if (takenOver ? emails[0] !== norm(auth.expectedUsername) : emails[0] !== norm(auth.loginUsername)) return signedInAs(emails[0], 'session');
+        verifiedGoogleIdentity = emails[0] === norm(auth.loginUsername);
         return { ...response('authenticated'), detectedUsername: (auth.expectedUsername || emails[0]).slice(0, 200) };
       }
     } else if (location.hostname === 'huggingface.co') {
@@ -282,7 +349,8 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
         if (linked) return { ...response('authenticated'), detectedUsername: (auth.expectedUsername || named || '').slice(0, 200), ...learned };
         // Only an own-profile link naming someone else is a mismatch; a label like "Account" is not.
         const other = link ? /\/(?:@|profile\/|u\/|users\/|user\/)([^/?#]+)\/?$/.exec(new URL(link.href).pathname)?.[1] : undefined;
-        if (other && job.aiIdentitySelector) return { ...response('mismatch'), detectedUsername: decodeURIComponent(other).slice(0, 200) };
+        const found = other && job.aiIdentitySelector ? signedInAs(decodeURIComponent(other), 'link', link.href) : undefined;
+        if (found) return found;
       }
     }
     const genericSelectors = ['a[data-testid="AppTabBar_Profile_Link"]', '.p-navgroup-link--user .p-navgroup-linkText', '#username_logged_in .username', '.s-topbar a.s-user-card[href*="/users/"]', 'a[aria-label="My profile"]', 'nav a[href*="/@"]', 'header a[href*="/@"]', 'nav a[href*="/profile/"]', '[data-testid="profile-link"]', 'a[data-testid="profile-link"]', '.profile-dropdown a[href*="/users/"]',
@@ -314,6 +382,7 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
       tumblr: ['[role="navigation"] a[href^="/blog/"]'],
       invision: ['#elUserLink'],
     }[job.recipe.engine] ?? []), ...genericSelectors];
+    const fromSession = Boolean(identity);
     let marker;
     let markerHref = '';
     try { marker = one(selectors); } catch { return challenge('CSS nhận diện tài khoản không hợp lệ.'); }
@@ -331,9 +400,11 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
         const currentId = /^\/users\/(\d+)(?:\/|$)/.exec(current.pathname)?.[1];
         const expectedId = expected && /^\/users\/(\d+)(?:\/|$)/.exec(expected.pathname)?.[1];
         // Stack Exchange display names are not unique; require the saved user ID.
-        if (!currentId || !expectedId) return challenge('Cần URL hồ sơ Stack Exchange có ID tài khoản để xác nhận đúng người dùng.');
-        return { ...response(current.origin === expected.origin && currentId === expectedId ? 'authenticated' : 'mismatch'),
-          detectedUsername: decodeURIComponent(current.pathname.split('/')[3] || currentId) };
+        if (!currentId || (!expectedId && !takesAny && !sessionEnough)) return challenge('Cần URL hồ sơ Stack Exchange có ID tài khoản để xác nhận đúng người dùng.');
+        const name = decodeURIComponent(current.pathname.split('/')[3] || currentId);
+        if (expected && current.origin === expected.origin && currentId === expectedId) return { ...response('authenticated'), detectedUsername: name };
+        const found = signedInAs(name, 'session', current.origin + current.pathname);
+        if (found) return found;
       }
       identity ??= marker.getAttribute('data-user-card') || marker.getAttribute('title') || (job.recipe.engine === 'tinhte' ? marker.getAttribute('alt') : '') || marker.innerText;
       if (location.hostname === 'www.minds.com' && marker.matches('.m-sidebarNavigation__list a[href]') && href) identity = new URL(href).pathname.replace(/^\/|\/$/g, '');
@@ -367,15 +438,18 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
         || (auth.provider === 'google' && job.authIdentityVerified))) {
         return { ...response('authenticated'), detectedUsername: identity.trim().slice(0, 200) };
       }
-      if (auth.discoverIdentity && auth.provider === 'google' && !job.authIdentityVerified) return challenge('Social đang có phiên đăng nhập nhưng chưa xác nhận phiên đó thuộc Google đã cấu hình. Chưa gán account cũ cho Google mới.');
-      if (auth.discoverIdentity && job.kind === 'LOGIN_CHECK') return { ...response('authenticated'), detectedUsername: identity.trim().slice(0, 200) };
-      return { ...response(sameIdentity(identity, markerHref) ? 'authenticated' : 'mismatch'), detectedUsername: identity.trim().slice(0, 200) };
+      if (auth.discoverIdentity && auth.provider === 'google' && !job.authIdentityVerified && !takesAny && !sessionEnough) return challenge('Social đang có phiên đăng nhập nhưng chưa xác nhận phiên đó thuộc Google đã cấu hình. Chưa gán account cũ cho Google mới.');
+      if (sameIdentity(identity, markerHref) || (auth.discoverIdentity && job.kind === 'LOGIN_CHECK' && !takesAny)) return { ...response('authenticated'), detectedUsername: identity.trim().slice(0, 200) };
+      const other = signedInAs(identity, fromSession ? 'session' : marker?.matches(auth.identitySelectorSource !== 'ai' && auth.identitySelector || OWN_MARKER) ? 'own' : 'link',
+        handlesOf(markerHref).includes(loose(identity)) ? markerHref : '');
+      if (other) return other;
     }
+    if (sessionEnough && sessionProved()) return response('authenticated');
     if (location.hostname === 'lemmy.world') {
       const menu = one(['#dropdownUser > button.dropdown-toggle']);
       if (menu && !one(['#dropdownUser a[href^="/u/"]'])) {
         if (action === 'accountMenu') { menu.click(); return response('submitted'); }
-        return response('accountMenu');
+        return accountMenu();
       }
     }
     if (location.hostname === 'differ.blog') {
@@ -386,14 +460,14 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
           if (!visible(avatar.parentElement.querySelector('.dropdown-content'))) avatar.click();
           return response('submitted');
         }
-        return response('accountMenu');
+        return accountMenu();
       }
     }
     if (job.recipe.engine === 'devto') {
       const menu = one(['header button[aria-label="Navigation menu"]']);
       if (menu && menu.getAttribute('aria-expanded') !== 'true') {
         if (action === 'accountMenu') { menu.click(); return response('submitted'); }
-        return response('accountMenu');
+        return accountMenu();
       }
     }
     if (job.recipe.engine === 'tumblr') {
@@ -401,14 +475,14 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
       const menu = one(['#account_button[aria-expanded="false"]']);
       if (menu) {
         if (action === 'accountMenu') { menu.click(); return response('submitted'); }
-        return response('accountMenu');
+        return accountMenu();
       }
     }
     if (job.recipe.engine === 'pixelfed') {
       const menu = one(['nav .nav-item.dropdown .nav-link.dropdown-toggle[role="button"]']);
       if (menu && menu.getAttribute('aria-expanded') !== 'true') {
         if (action === 'accountMenu') { menu.click(); return response('submitted'); }
-        return response('accountMenu');
+        return accountMenu();
       }
     }
     if (job.recipe.engine === 'quora') {
@@ -427,7 +501,7 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
           control.click();
           return response('submitted');
         }
-        return response('accountMenu');
+        return accountMenu();
       }
     }
     // Sites without a known account marker: the signed-in user's own profile
@@ -442,9 +516,16 @@ export async function accountAuthStep({ job, action, payload, expectedPageUrl })
       const ownLink = namesAccount && !onProfilePage && all('header a[href], nav a[href], aside a[href], [role="navigation"] a[href], [role="banner"] a[href], [class*="sidebar" i] a[href]')
         .filter(visible).some(node => samePage(node.href, auth.profileUrl));
       const ownerOnly = onProfilePage && all('button, [role="button"], a').filter(visible).some(node =>
-        /^(?:edit profile|edit your profile|edit appearance|customize|customise|account settings|profile settings|modifier le profil|modifier l.apparence|personnaliser|chỉnh sửa hồ sơ|chỉnh sửa trang cá nhân|sửa hồ sơ)$/i
+        /^(?:edit profile(?: (?:avatar|banner))?|edit your profile|edit appearance|customize|customise|account settings|profile settings|modifier le profil|modifier l.apparence|personnaliser|chỉnh sửa hồ sơ|chỉnh sửa trang cá nhân|sửa hồ sơ(?: (?:avatar|banner))?)$/i
           .test(norm(node.innerText || node.getAttribute('aria-label') || '')));
       if (ownLink || ownerOnly) return { ...response('authenticated'), ...(auth.expectedUsername ? { detectedUsername: auth.expectedUsername } : {}) };
+    }
+    if (takesAny || sessionEnough) {
+      // Signed in, nobody named: the worker keeps looking for a name, then takes the session itself.
+      if (sessionProved()) return { ...response('unknown'), signedIn: true };
+      const menu = signInShown() ? undefined : accountButton();
+      if (menu && action === 'accountMenu') { menu.click(); return response('submitted'); }
+      if (menu) return { ...response('unknown'), accountButton: true };
     }
   } else {
     const displayed = one(['#profileIdentifier', '[data-email]']);

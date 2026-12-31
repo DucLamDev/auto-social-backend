@@ -115,7 +115,7 @@ test('Blogger opens its "Đăng nhập" link outside any header, then verifies t
     assert.equal((await page.evaluate(accountAuthStep, { job: google, action: 'openLogin' })).state, 'submitted');
     assert.equal(await page.evaluate(() => window.opened), true);
   } finally { await page.close(); }
-  const dashboard = email => `<header><a aria-label="Tài khoản Google: Huy Nguyễn  (${email})" href="https://accounts.google.com/SignOutOptions"><img alt=""></a></header><main><a href="https://www.blogger.com/profile/123">Bài của tác giả khác</a></main>`;
+  const dashboard = email => `<header><a aria-label="Tài khoản Google: Tài Khoản Khác  (${email})" href="https://accounts.google.com/SignOutOptions"><img alt=""></a></header><main><a href="https://www.blogger.com/profile/123">Bài của tác giả khác</a></main>`;
   page = await pageAt('https://www.blogger.com/blog/posts/123', dashboard('Owner@Example.test'));
   try {
     const result = await page.evaluate(accountAuthStep, { job: google });
@@ -759,5 +759,176 @@ test('an ordinary login form (email or username + one password) is still filled'
     const applied = await page.evaluate(accountAuthStep, { job, action: 'password', expectedPageUrl: page.url(), payload: { username: 'alice@example.test', password: 'fixture-password' } }); // vpsttt-secretscan: ignore (test fixture, not a real password)
     assert.equal(applied.state, 'submitted');
     assert.equal(await page.evaluate(() => window.submits), 1);
+  } finally { await page.close(); }
+});
+
+// ---- login checks that take whichever account Chrome is signed in to (`acceptAnyAccount`) ----
+const anyCheck = (extra = {}, auth = {}) => ({ ...job, kind: 'LOGIN_CHECK', ...extra, auth: { ...job.auth, acceptAnyAccount: true, ...auth } });
+const probe = (page, checked, action) => page.evaluate(accountAuthStep, { job: checked, ...(action ? { action } : {}) });
+
+test('any account: another Quora member is connected under the handle and profile of the own account menu', async () => {
+  const page = await pageAt('https://www.quora.com/', '<header><div aria-haspopup="menu" aria-expanded="false"><div aria-label="Account menu">Account</div></div></header>');
+  const quora = anyCheck({ targetOrigin: 'https://www.quora.com', recipe: { engine: 'quora' } }, { expectedUsername: 'VPSTTT', profileUrl: 'https://fr.quora.com/profile/VPSTTT' });
+  try {
+    await page.evaluate(() => { const toggle = document.querySelector('[aria-haspopup]'); toggle.onclick = () => { toggle.setAttribute('aria-expanded', 'true'); document.body.insertAdjacentHTML('beforeend', '<div role="menu"><a href="/profile/Tài-Khoản-Khác-12-1">Tài Khoản Khác</a><div role="button">Logout</div></div>'); }; });
+    assert.equal((await probe(page, quora)).state, 'accountMenu');
+    await probe(page, quora, 'accountMenu');
+    const found = await probe(page, quora);
+    assert.deepEqual([found.state, found.otherAccount, found.detectedUsername], ['authenticated', true, 'Tài-Khoản-Khác-12-1']);
+    assert.equal(decodeURI(found.profileUrl), 'https://www.quora.com/profile/Tài-Khoản-Khác-12-1');
+    // Posting stays strict: refused for the old name, accepted once the entry carries the new one.
+    const posting = name => ({ ...quora, kind: undefined, auth: { ...job.auth, expectedUsername: name } });
+    assert.equal((await probe(page, posting('VPSTTT'))).state, 'mismatch');
+    assert.equal((await probe(page, posting('Tài-Khoản-Khác-12-1'))).state, 'authenticated');
+  } finally { await page.close(); }
+});
+
+test('any account: an account button is only opened; "Log out" in its menu proves the session, "Sign In" does not', async () => {
+  // SlideShare names nobody (labels as on the signed-in page); Ubiquiti shows its avatar button to visitors too.
+  for (const [url, label, entry, expected] of [
+    ['https://www.slideshare.net/', 'aria-label="User Settings"', '<a href="/logout">Logout</a>', 'signedIn'],
+    ['https://community.ui.com/', '><img alt="User profile image" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40"', '<button>Sign In</button><button>Create Account</button>', 'openLogin'],
+  ]) {
+    const button = label.startsWith('>') ? `<button id="me" aria-expanded="false"${label}></button>` : `<button id="me" aria-expanded="false" ${label}>☺</button>`;
+    const page = await pageAt(url, `<header><a href="/upload">Upload</a><button aria-label="Signup now for a Slideshare account">Download free for 30 days</button>${button}</header>`);
+    const checked = anyCheck({ targetOrigin: new URL(url).origin, recipe: { engine: 'slideshare' } });
+    try {
+      await page.evaluate(html => { const me = document.querySelector('#me'); me.onclick = () => { me.setAttribute('aria-expanded', 'true'); document.body.insertAdjacentHTML('beforeend', `<div class="popover">${html}</div>`); }; }, entry);
+      const closed = await probe(page, checked);
+      assert.deepEqual([closed.state, closed.accountButton, closed.signedIn], ['unknown', true, undefined], url);
+      assert.equal((await probe(page, checked, 'accountMenu')).state, 'submitted');
+      const opened = await probe(page, checked);
+      if (expected === 'signedIn') assert.deepEqual([opened.state, opened.signedIn], ['unknown', true], url);
+      else assert.deepEqual([opened.state, opened.signedIn], ['openLogin', undefined], url);
+      // Without the flag (an older server) nothing changes.
+      assert.deepEqual(Object.keys(await probe(page, { ...checked, auth: { ...checked.auth, acceptAnyAccount: undefined } })).sort(), ['state', 'url'], url);
+    } finally { await page.close(); }
+  }
+});
+
+test('any account: AWS Builder Center names its account menu after the member', async () => {
+  const page = await pageAt('https://builder.aws.com/', '<div aria-hidden="true" style="position:absolute;left:-9999px"><header><button aria-haspopup="true">VPSTTT</button><button aria-haspopup="true"></button></header></div><header><a href="/notifications" aria-label="Notifications">1</a><button id="me" aria-haspopup="true" aria-expanded="false">VPSTTT</button></header><nav><button aria-haspopup="dialog">New</button></nav>');
+  const aws = anyCheck({ targetOrigin: 'https://builder.aws.com', recipe: { engine: 'aws-builder' } }, { expectedUsername: '', loginUsername: 'owner@example.test' });
+  try {
+    await page.evaluate(() => { document.querySelector('#me').onclick = event => { event.currentTarget.setAttribute('aria-expanded', 'true'); document.body.insertAdjacentHTML('beforeend', '<ul role="menu"><li role="menuitem">Manage profile</li><li role="menuitem">Sign out</li></ul>'); }; });
+    assert.equal((await probe(page, aws)).accountButton, true);
+    await probe(page, aws, 'accountMenu');
+    assert.equal((await probe(page, aws)).signedIn, true);
+  } finally { await page.close(); }
+});
+
+test('any account: a visitor page never counts as signed in', async () => {
+  for (const [name, url, html] of [
+    ['a closed forum turned marketing page', 'https://www.mongodb.com/community', '<header><button>Products</button><button aria-label="Open Search">Search</button></header><nav><a href="/">MongoDB logo</a></nav><main><a href="/community/champions">Learn more about Champions</a></main>'],
+    ['a menu entry under /profile/', 'https://disqus.com/home/', '<nav><a href="https://disqus.com/profile/signup/">Commenters</a></nav>'],
+    ['the official account next to a login button', 'https://social.test/explore', '<nav><a href="/@Vivaldi">Vivaldi</a><a href="/auth/sign_in">Log in</a></nav>'],
+    ['a member menu next to a login button', 'https://social.test/', '<header><button aria-label="Expand user menu">☺</button><a href="/login">Log In</a></header>'],
+    ['both controls shipped, both hidden', 'https://social.test/', '<header><div style="display:none"><a href="/login">Login</a><a href="/logout">Logout</a></div></header>'],
+    ['a label instead of a name', 'https://forum.test/', '<div class="p-navgroup-link--user"><span class="p-navgroup-linkText">Account</span></div>'],
+  ]) {
+    const page = await pageAt(url, html);
+    try {
+      const result = await probe(page, anyCheck({ targetOrigin: new URL(url).origin, recipe: { engine: name.startsWith('a label') ? 'xenforo' : 'generic' } }));
+      assert.ok(result.state !== 'authenticated' && !result.signedIn && !result.otherAccount, `${name}: ${JSON.stringify(result)}`);
+    } finally { await page.close(); }
+  }
+});
+
+test('any account: a sign-out link proves the session, also inside a closed menu; a name in the navigation then counts', async () => {
+  // Warrior Forum (vBulletin): "User CP … Log Out", no readable name.
+  let page = await pageAt('https://www.warriorforum.com/members/VPSTTT.html', '<header><a href="/usercp.php">User CP</a><a href="/login.php?do=logout&amp;logouthash=1">Log Out</a></header><h1>VPSTTT\'s Profile</h1>');
+  const warrior = anyCheck({ targetOrigin: 'https://www.warriorforum.com', recipe: { engine: 'generic' } }, { provider: 'google', expectedUsername: 'VPSTTT' });
+  try { assert.deepEqual(await probe(page, warrior), { state: 'unknown', url: 'https://www.warriorforum.com/members/VPSTTT.html', signedIn: true }); } finally { await page.close(); }
+  page = await pageAt('https://social.test/home', '<nav><a href="/@bob">bob</a><div style="display:none"><a href="/session/logout">Thoát tài khoản</a></div></nav>');
+  try {
+    const found = await probe(page, anyCheck({ targetOrigin: 'https://social.test', recipe: { engine: 'generic' } }));
+    assert.deepEqual([found.state, found.detectedUsername, found.otherAccount, found.profileUrl], ['authenticated', 'bob', true, 'https://social.test/@bob']);
+  } finally { await page.close(); }
+});
+
+test('any account: session data names the member whatever the page shows (Discourse), and Google-only entries accept it', async () => {
+  const page = await browser.newPage();
+  await page.route('**/*', route => new URL(route.request().url()).pathname === '/session/current.json'
+    ? route.fulfill({ json: { current_user: { id: 7, username: 'bob' } } }) : route.fulfill({ contentType: 'text/html', body: '<header><a href="/login">Log In</a></header>' }));
+  await page.goto('https://forum.test/');
+  try {
+    const checked = anyCheck({ recipe: { engine: 'discourse' } }, { provider: 'google', discoverIdentity: true, expectedUsername: '' });
+    const found = await probe(page, checked);
+    assert.deepEqual([found.state, found.detectedUsername, found.otherAccount], ['authenticated', 'bob', true]);
+    // An older server still gets the refusal it knows.
+    assert.equal((await probe(page, { ...checked, auth: { ...checked.auth, acceptAnyAccount: undefined } })).state, 'challenge');
+  } finally { await page.close(); }
+});
+
+test('any account: Stack Exchange brings the profile with the user ID, also when none was saved', async () => {
+  const page = await pageAt('https://serverfault.com/', '<header class="s-topbar"><a class="s-user-card" href="/users/456/vpsttt">VPSTTT<br>1</a></header>');
+  try {
+    for (const profileUrl of ['https://serverfault.com/users/123/vpsttt', '']) {
+      const found = await probe(page, anyCheck({ targetOrigin: 'https://serverfault.com', recipe: { engine: 'generic' } }, { expectedUsername: 'vpsttt', profileUrl }));
+      assert.deepEqual([found.state, found.otherAccount, found.profileUrl], ['authenticated', true, 'https://serverfault.com/users/456/vpsttt']);
+    }
+  } finally { await page.close(); }
+});
+
+test('any account: Blogger takes over another Google address, and posts only from that address afterwards', async () => {
+  const page = await pageAt('https://www.blogger.com/blog/posts/123', '<header><a aria-label="Tài khoản Google: Ai đó  (someone.else@example.test)" href="https://accounts.google.com/SignOutOptions"><img alt=""></a></header>');
+  const blogger = { targetOrigin: 'https://www.blogger.com', recipe: { engine: 'blogger' } };
+  const google = { provider: 'google', loginUsername: 'owner@example.test', expectedUsername: 'vpsttt' };
+  try {
+    const found = await probe(page, anyCheck(blogger, google));
+    assert.deepEqual([found.state, found.otherAccount, found.detectedUsername, found.verifiedGoogleIdentity], ['authenticated', true, 'someone.else@example.test', undefined]);
+    const posting = expectedUsername => ({ ...job, ...blogger, auth: { ...job.auth, ...google, expectedUsername } });
+    assert.equal((await probe(page, posting('someone.else@example.test'))).state, 'authenticated');
+    assert.equal((await probe(page, posting('vpsttt'))).state, 'mismatch');
+    await page.evaluate(() => document.querySelector('a').setAttribute('aria-label', 'Tài khoản Google: Chủ  (owner@example.test)'));
+    assert.equal((await probe(page, posting('someone.else@example.test'))).state, 'mismatch', 'the old address is no longer the account of this entry');
+  } finally { await page.close(); }
+});
+
+test('an entry connected on the session alone posts from a proved session only, whatever name shows', async () => {
+  const posting = { ...job, targetOrigin: 'https://social.test', recipe: { engine: 'generic' }, auth: { ...job.auth, expectedUsername: 'vpsttt', sessionOnly: true } };
+  const page = await pageAt('https://social.test/upload', '<header><button aria-label="User Settings">☺</button><a href="/logout">Log out</a></header>');
+  try {
+    assert.equal((await probe(page, posting)).state, 'authenticated');
+    assert.equal((await probe(page, { ...posting, auth: { ...posting.auth, sessionOnly: false } })).state, 'unknown', 'every other entry still needs its name');
+    await page.evaluate(() => { document.querySelector('header').innerHTML = '<a href="/login">Log in</a>'; });
+    assert.equal((await probe(page, posting)).state, 'openLogin');
+    await page.evaluate(() => { document.querySelector('header').innerHTML = '<nav><a href="/@bob">bob</a></nav>'; });
+    assert.equal((await probe(page, posting)).state, 'unknown', 'a link to a member proves no session');
+    await page.evaluate(() => { document.querySelector('header').innerHTML = '<nav><a href="/@bob">bob</a><a href="/logout">Log out</a></nav>'; });
+    const named = await probe(page, posting);
+    assert.deepEqual([named.state, named.detectedUsername], ['authenticated', 'bob']);
+  } finally { await page.close(); }
+});
+
+test('Reddit: the owner controls on the own profile page prove the configured account', async () => {
+  const page = await pageAt('https://www.reddit.com/user/alice/', '<meta charset="utf-8"><header><button id="expand-user-drawer-button">Mở rộng menu người dùng</button></header><button aria-label="Sửa hồ sơ banner"><svg width="20" height="20"></svg></button><button aria-label="Sửa hồ sơ avatar"><svg width="20" height="20"></svg></button>');
+  const reddit = { ...job, targetOrigin: 'https://www.reddit.com', recipe: { engine: 'reddit' }, auth: { ...job.auth, profileUrl: 'https://www.reddit.com/user/alice/' } };
+  try {
+    const own = await probe(page, reddit);
+    assert.deepEqual([own.state, own.detectedUsername], ['authenticated', 'alice']);
+    await page.evaluate(() => document.querySelectorAll('button[aria-label]').forEach(node => node.remove()));
+    assert.notEqual((await probe(page, reddit)).state, 'authenticated', 'another member\'s page has no owner controls');
+  } finally { await page.close(); }
+});
+
+test('a topic title about passkeys is not a device prompt; a prompt of the page itself still is', async () => {
+  // Front page of forum.level1techs.com on 30/12/2026: every check stopped at "Nền tảng yêu cầu … passkey".
+  const page = await browser.newPage();
+  let member = null;
+  await page.route('**/*', route => new URL(route.request().url()).pathname === '/session/current.json'
+    ? route.fulfill(member ? { json: { current_user: { id: 1, username: member } } } : { status: 404, json: {} })
+    : route.fulfill({ contentType: 'text/html', body: '<header><button>Log In</button></header><table><tr><td><a href="/t/passkeys/1">Should I switch to passkeys or hardware keys after a breach like the FIFA one?</a></td></tr></table>' }));
+  await page.goto('https://forum.test/');
+  const discourse = { ...job, recipe: { engine: 'discourse' } };
+  try {
+    assert.equal((await probe(page, discourse)).state, 'openLogin');
+    member = 'alice';
+    assert.equal((await probe(page, discourse)).state, 'authenticated');
+    member = null;
+    await page.evaluate(() => { document.body.innerHTML = '<h1>Check your phone</h1><p>Use your passkey or security key to continue.</p>'; });
+    const prompt = await probe(page, discourse);
+    assert.equal(prompt.state, 'challenge');
+    assert.match(prompt.message, /passkey hoặc xác nhận thiết bị/);
   } finally { await page.close(); }
 });

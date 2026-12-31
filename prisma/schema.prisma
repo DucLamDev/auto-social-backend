@@ -142,6 +142,7 @@ model User {
   extensionDevices ExtensionDevice[]
   mcpTokens        McpToken[]
   selectorSuggestions ExtensionSelectorSuggestion[]
+  variantComments  ContentVariantComment[]
 
   @@map("users")
 }
@@ -374,10 +375,26 @@ model ContentVariant {
   platform            Platform         @relation(fields: [platformId], references: [id], onDelete: Restrict)
   media               MediaAsset[]
   targets             CampaignTarget[]
+  comments            ContentVariantComment[]
 
   @@unique([contentId, platformId, version])
   @@index([contentId, status])
   @@map("content_variants")
+}
+
+/// An admin's review note under one post (one platform's draft) in "Content đợi duyệt".
+/// Deleted with its post; kept without an author when the author's account is deleted.
+model ContentVariantComment {
+  id        String         @id @default(uuid()) @db.Uuid
+  variantId String         @db.Uuid
+  authorId  String?        @db.Uuid
+  body      String
+  createdAt DateTime       @default(now())
+  variant   ContentVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  author    User?          @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([variantId, createdAt])
+  @@map("content_variant_comments")
 }
 
 model MediaAsset {

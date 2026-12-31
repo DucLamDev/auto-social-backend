@@ -1213,3 +1213,64 @@ test('AI form-fill stays off unless the backend enables it', async () => {
   assert.equal(state.formFillRequests, undefined);
   assert.match(state.reports[0].message, /Còn mục bắt buộc/);
 });
+
+// ---- login checks that take whichever account Chrome is signed in to -------
+const anyAccount = (auth = {}) => loginCheck({ acceptAnyAccount: true, expectedUsername: 'vpsttt', loginUrl: 'https://forum.test/login', ...auth });
+
+test('another signed-in account is reported as connected, with its own profile, only to a server that takes it', async () => {
+  const found = { state: 'authenticated', url: 'https://forum.test/', detectedUsername: 'bob', otherAccount: true, profileUrl: 'https://forum.test/u/bob' };
+  const { state, worker } = setup();
+  state.authResult = found;
+  await worker.authenticateTask({ tabId: 8, job: anyAccount() });
+  assert.deepEqual(state.reports[0], { outcome: 'AUTHENTICATED', message: 'Đã xác nhận phiên đăng nhập. Chưa kiểm tra quyền đăng bài.', detectedUsername: 'bob', otherAccount: true, detectedProfileUrl: 'https://forum.test/u/bob' });
+  assert.deepEqual(state.closedTabs, [8]);
+  const old = setup();
+  old.state.authResult = found;
+  await old.worker.authenticateTask({ tabId: 8, job: loginCheck() });
+  assert.ok(!('otherAccount' in old.state.reports[0]) && !('detectedProfileUrl' in old.state.reports[0]), 'an older server refuses unknown fields');
+});
+
+test('a signed-in page without a readable name connects on the session, and never goes to the login page', async () => {
+  const { state, worker } = setup();
+  state.authResult = { state: 'unknown', url: 'https://forum.test/', signedIn: true };
+  await worker.authenticateTask({ tabId: 8, authActivated: true, authUnknownSince: Date.now() - 9_000, job: anyAccount() });
+  assert.equal(state.reports[0].outcome, 'AUTHENTICATED');
+  assert.equal(state.reports[0].sessionOnly, true);
+  assert.equal(state.reports[0].detectedUsername, undefined);
+  assert.deepEqual(state.openedUrls, []);
+});
+
+test('the account menu is opened once before the login page, and what it showed is remembered when it closes again', async () => {
+  const { state, worker } = setup();
+  let opened = 0, probes = 0;
+  state.authResult = ({ action }) => {
+    if (action === 'accountMenu') { opened++; return { state: 'submitted', url: 'https://forum.test/' }; }
+    // Closed → opened (Sign out is visible once) → closed again by itself.
+    return opened && ++probes === 1 ? { state: 'unknown', url: 'https://forum.test/', signedIn: true } : { state: 'unknown', url: 'https://forum.test/', accountButton: true };
+  };
+  await worker.authenticateTask({ tabId: 8, authActivated: true, authUnknownSince: Date.now() - 3_000, job: anyAccount() });
+  assert.equal(opened, 1);
+  assert.equal(state.reports[0].outcome, 'AUTHENTICATED');
+  assert.equal(state.reports[0].sessionOnly, true);
+  assert.deepEqual(state.openedUrls, []);
+});
+
+test('an account button alone never connects: a menu without "Sign out" ends as before', async () => {
+  const { state, worker } = setup();
+  state.authResult = { state: 'unknown', url: 'https://forum.test/', accountButton: true };
+  await worker.authenticateTask({ tabId: 8, authActivated: true, authMenuOpened: true, authLoginOpened: true, authUnknownSince: Date.now() - 9_000, job: anyAccount() });
+  assert.equal(state.reports[0].outcome, 'NEEDS_ACTION');
+  assert.match(state.reports[0].message, /chưa nhận diện được form đăng nhập/);
+  assert.equal('sessionOnly' in state.reports[0], false);
+});
+
+test('posting on a session-only entry proves the session on the home page when the composer shows nothing', async () => {
+  const { state, worker } = setup();
+  const composer = job.openUrl;
+  state.authResult = () => state.openedUrls.at(-1) === 'http://forum.test' ? { state: 'authenticated', url: 'http://forum.test/' } : { state: 'unknown', url: composer };
+  const passed = await worker.authenticateTask({ tabId: 8, authUnknownSince: Date.now() - 2_500,
+    job: { ...job, auth: { provider: 'password', autoLogin: false, expectedUsername: 'vpsttt', origin: 'http://forum.test', profileUrl: 'https://elsewhere.test/u/vpsttt', sessionOnly: true } } });
+  assert.equal(passed, true);
+  assert.deepEqual(state.openedUrls, ['http://forum.test', composer]);
+  assert.deepEqual(state.reports, []);
+});

@@ -1,9 +1,9 @@
 # Nhật ký thay đổi
 Mỗi lần sửa (mỗi Pull Request): tăng VERSION (sửa lỗi → số cuối, tính năng → số giữa) và thêm đúng một mục mới ở đầu
 danh sách, theo mẫu bên dưới. Hàng chờ gộp tự đổi sang số kế tiếp khi hai nhánh cùng lấy một số.
-## 1.39.0 · 19/12/2026
+## 1.41.0 · 31/12/2026
 ### Tính năng
-- Tự giữ đăng nhập cho các tài khoản đăng qua Chrome (frontend 1.44.0; không cần nạp lại tiện ích)
+- Tự giữ đăng nhập cho các tài khoản đăng qua Chrome (frontend 1.45.0; không cần nạp lại tiện ích)
   - **Vì sao:** tài khoản đã kết nối lại báo chưa đăng nhập đúng lúc có bài, vì phiên của diễn đàn hết hạn sau nhiều
     tuần không ai ghé (Linux Containers, Server Fault, Tinhte hơn một tháng không có lượt kiểm tra nào).
   - Cứ mỗi chu kỳ (mặc định **12 giờ**; quản trị đổi 6 / 12 / 24 giờ hoặc Tắt ở trang Tài khoản → tab Chrome), Chrome tự
@@ -15,9 +15,41 @@ danh sách, theo mẫu bên dưới. Hàng chờ gộp tự đổi sang số k�
     khỏi bị khoá. Tài khoản báo Cần đăng nhập lại (chuông, tin nhắn chat như trước); bài của tài khoản đó (cả bài tới
     giờ đăng sau đó) được **giữ lại** thay vì báo lỗi, hiện "Chờ đăng nhập lại", và tự đăng ngay khi đăng nhập xong
     (bấm Test hoặc lượt tự động sau đạt). Tắt tự giữ đăng nhập thì như trước: bài của tài khoản chưa đăng nhập báo lỗi.
+  - Lượt tự động cũng nhận tài khoản đang đăng nhập trong Chrome như bấm Test (luật của 1.40.0). Ai đổi tài khoản trong
+    Chrome thì tới lượt tự kiểm sau, mục đó tự chuyển sang tài khoản mới và bài đăng bằng tài khoản đó.
   - Bảng tài khoản Chrome cho thấy lần tự kiểm tiếp theo và số bài đang giữ của từng tài khoản.
   - Migration `20261219090000_extension_login_check_source` chỉ thêm một cột vào bảng kiểm tra đăng nhập, tự chạy khi
     backend khởi động.
+
+## 1.40.0 · 30/12/2026
+### Tính năng: đăng nhập tài khoản nào cũng tính là đã kết nối (tiện ích 1.21.0)
+- **Tài khoản khác tên đã cấu hình:** trước đây kiểm tra đăng nhập báo "Cần thao tác". Nay đăng nhập thành công là đạt. Mục
+  đó chuyển sang tài khoản đang đăng nhập (tên và link hồ sơ) và ghi rõ "Đã đăng nhập bằng @… (trước đây mục này ghi @…)".
+  Kênh đã có cấu hình đăng qua tiện ích thì chuyển **Đã kết nối**.
+- **Trang đã đăng nhập nhưng không đọc được tên** (SlideShare, Substack, Warrior Forum, AWS…) cũng đạt. Bằng chứng là trang
+  có "Đăng xuất" và không có nút đăng nhập; tiện ích tự mở menu tài khoản một lần để tìm. Chỉ thấy nút tài khoản, hoặc chỉ
+  không thấy nút đăng nhập, thì chưa đủ (Ubiquiti, Reddit hiện nút tài khoản với cả khách).
+- **Khi đăng bài** vẫn kiểm đúng tài khoản mục đó đang ghi. Chrome đổi sang tài khoản khác thì bài dừng lại; bấm kiểm tra
+  đăng nhập để mục đó chuyển theo. Mục không đọc được tên thì chỉ cần trang đang đăng nhập.
+- **Hai mục cùng nền tảng không nhận chung một tài khoản**, vì mỗi chiến dịch sẽ đăng hai lần: mục sau báo "Cần thao tác" kèm
+  tên mục đang dùng tài khoản đó.
+- Reddit: nhận đúng tài khoản qua nút "Sửa hồ sơ avatar", "Sửa hồ sơ banner" ở trang hồ sơ của chính mình.
+- Level1Techs, DZone: tiêu đề bài có chữ "passkey" không còn bị hiểu là trang đòi xác minh thiết bị.
+- Cần nạp lại tiện ích 1.21.0. Tiện ích cũ vẫn chạy như trước với máy chủ mới, và ngược lại.
+
+## 1.39.0 · 18/12/2026
+### Tính năng: nhận xét của admin dưới từng bài ở Content đợi duyệt
+- Bảng mới `content_variant_comments` (migration `20261218090000_content_variant_comments`): mỗi nhận xét gắn với một bài
+  của một kênh, lưu người viết và giờ viết. Xoá bài thì nhận xét mất theo; xoá tài khoản người viết thì nhận xét vẫn còn,
+  không còn tên người viết.
+- `POST /api/v1/content-variants/{id}/comments` (`body`) thêm nhận xét, `DELETE /api/v1/content-variants/{id}/comments/{commentId}`
+  xoá nhận xét. Chỉ ADMIN dùng được, và chỉ trên bài của chính mình.
+  - Nhận xét được bỏ khoảng trắng hai đầu; nhận xét trống bị từ chối.
+  - Mỗi nhận xét tối đa 2.000 ký tự, mỗi bài tối đa 100 nhận xét.
+- `GET /api/v1/content-variants` trả kèm `comments` của mỗi bài (cũ trước), nên trang duyệt (tự làm mới 2 giây một lần) thấy
+  nhận xét mới mà không cần gọi thêm. EDITOR, VIEWER đọc được, không thêm hay xoá được.
+- Nhận xét chỉ để người duyệt đọc: AI viết lại bài không đọc nhận xét.
+- Triển khai: cần chạy migration (`prisma migrate deploy`) trước khi dùng giao diện 1.44.0.
 
 ## 1.38.2 · 07/12/2026
 ### Sửa lỗi

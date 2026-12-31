@@ -1,6 +1,6 @@
 # Tự đăng bài từ web bằng tiện ích Chrome
 
-## Backend 1.39.0: tự giữ đăng nhập (không cần nạp lại tiện ích)
+## Backend 1.41.0: tự giữ đăng nhập (không cần nạp lại tiện ích)
 
 Phiên đăng nhập của diễn đàn hết hạn khi lâu không ghé (nhiều tài khoản trước đây hơn một tháng không có lượt nào), nên
 tài khoản đã kết nối lại báo chưa đăng nhập đúng lúc có bài. Máy chủ nay tự xếp lượt kiểm tra đăng nhập định kỳ cho từng
@@ -29,9 +29,28 @@ tài khoản; tiện ích chạy lượt đó như một lần bấm **Test**, n
   `responseMetadata.extensionHeld` `{ at, message, checkedAt }` (ghi lại mỗi 5 phút khi còn giữ) để web hiện "Chờ đăng
   nhập lại". Đăng nhập lại xong (Test hoặc lượt tự động đạt) thì tài khoản về Đã kết nối và bài tự đăng. Chu kỳ = 0 thì
   không giữ bài (như trước).
+- **Tài khoản khác tên đang ghi:** lượt tự động theo đúng luật của 1.40.0 (mục dưới): Chrome đang đăng nhập tài khoản nào
+  thì mục đó chuyển sang tài khoản đó, không cần bấm Test. Bài đang giữ của mục đó cũng đăng bằng tài khoản mới.
 - **Tài khoản được giữ đăng nhập:** đang bật, đăng qua tiện ích, đã gắn với một Chrome, không bị bỏ chọn khi nhập file,
   không ở trạng thái bị chặn quyền đăng. `GET /extension/login-checks` trả thêm `keepAlive` `{ nextAt, verifyOnly,
   failing, heldPosts }` cho từng tài khoản đó (`null` với tài khoản khác).
+
+## Backend 1.40.0 / tiện ích 1.21.0: đăng nhập tài khoản nào cũng tính là đã kết nối
+
+- `claim` gửi `auth.acceptAnyAccount: true` trong mọi lượt kiểm tra đăng nhập. Tiện ích chỉ gửi các trường mới
+  (`otherAccount`, `detectedProfileUrl`, `sessionOnly`) khi thấy cờ này, vì máy chủ cũ từ chối trường lạ.
+- **Tài khoản khác** (`otherAccount`): `accountAuthStep` trả `authenticated` kèm tên. Tên chỉ được nhận khi chắc là của người
+  đang đăng nhập (`signedInAs`): đọc từ dữ liệu phiên của trang (Discourse, Mastodon, Flarum, Zendesk…); hoặc ở phần trang chỉ
+  người đã đăng nhập mới có (`OWN_MARKER`) và trang không có nút đăng nhập; hoặc ở link khác khi phiên đã được chứng minh.
+  `result` đổi `username`, `expectedUsername`, `profileUrl` (chỉ nhận URL cùng website) của mục sang tài khoản đó.
+- **Không đọc được tên** (`sessionOnly`): `sessionProved` cần nút hoặc link đăng xuất và không có nút đăng nhập. Substack, MeWe,
+  Ubiquiti có thêm dấu hiệu riêng. Chưa thấy thì trang trả `accountButton`; `background.js` mở menu đó một lần, trước khi sang
+  trang đăng nhập. Hết các bước tìm tên mới nhận theo phiên. Cấu hình phiên lưu `sessionOnly: true`; lượt kiểm tra sau đọc
+  được tên thì bỏ.
+- **Đăng bài** vẫn so đúng tên. Mục `sessionOnly` thì cần `sessionProved` ở trang soạn bài, không có thì mở trang chủ để xác
+  nhận như cách mở trang hồ sơ.
+- `entryHolding`: mục khác đang bật của cùng nền tảng đã dùng tài khoản đó (hoặc, khi không có tên, đang dùng cùng Chrome) thì
+  mục này vẫn "Cần thao tác". Tài khoản đăng bằng API giữ nguyên `username`.
 
 ## Backend 1.38.2 / tiện ích 1.20.2: ảnh Mastodon 5, forum Product Hunt, tài khoản Tumblr
 
@@ -517,8 +536,8 @@ riêng để hàng đợi tiếp tục. Việc gửi mật khẩu/TOTP không t�
 
 Đợt chọn **VPSTTT** dùng thông tin của từng dòng trong bảng dán mới, bao gồm danh tính Google của dòng đó.
 Chỉ các username/URL hồ sơ chứa `vpsttt` (không phân biệt hoa thường, gồm các biến thể đã chọn) được nhập
-vào đợt test. Cả nhóm được gán cho Chrome hiện tại; tiện ích xử lý lần lượt và kiểm tra đúng username
-trước khi báo thành công. Tài khoản thiếu mật khẩu chỉ kiểm tra phiên sẵn có, không dùng mật khẩu của dòng khác.
+vào đợt test. Cả nhóm được gán cho Chrome hiện tại; tiện ích xử lý lần lượt. Nền tảng đã đăng nhập sẵn
+tài khoản khác thì mục đó chuyển sang tài khoản đang đăng nhập (từ backend 1.40.0). Tài khoản thiếu mật khẩu chỉ kiểm tra phiên sẵn có, không dùng mật khẩu của dòng khác.
 Các cấu hình ngoài lựa chọn được giữ lại nhưng loại khỏi nút test hàng loạt và hàng đợi mới.
 
 Khi Google đưa ra **Thử cách khác**, tiện ích chọn phương thức **Authenticator** nếu có, lấy mã TOTP
@@ -797,7 +816,8 @@ Công thức trong Excel không được thực thi. Mật khẩu và khóa TOTP
 không trả về màn hình kết quả nhập file.
 
 Dòng có mật khẩu dùng phương thức trong file; dòng chỉ có email chuyển sang Google.
-Mỗi dòng đăng nhập bằng đúng tài khoản của dòng đó; không có Google dùng chung (từ backend 1.6.1), vì các social trong
+Nền tảng nào Chrome đang đăng nhập sẵn thì dòng đó dùng luôn tài khoản đang đăng nhập (từ backend 1.40.0). Chưa đăng nhập
+thì mỗi dòng đăng nhập bằng tài khoản của dòng đó; không có Google dùng chung (từ backend 1.6.1), vì các social trong
 một file thường dùng nhiều tài khoản Google khác nhau. Với dòng "Gmail / Google Auth", cột Pass và 2FA là mật khẩu và
 khoá 2 bước của chính email Google ở cột User; tiện ích dùng chúng khi phiên Google trong Chrome hết hạn. Trang chỉ hỗ
 trợ email/mật khẩu, chưa có blog/Space, yêu cầu CAPTCHA hoặc xác minh khác sẽ hiện lý do ở **Cần thao tác**.
@@ -815,7 +835,7 @@ trợ email/mật khẩu, chưa có blog/Space, yêu cầu CAPTCHA hoặc xác m
 - Google vẫn có thể đòi xác nhận trên điện thoại, passkey hoặc CAPTCHA. Khi đó tiện ích dừng và báo **Cần thao tác**.
   Nếu Google cho chọn "Thử cách khác", tiện ích chọn ứng dụng Authenticator.
 
-Sau khi xác nhận đúng tài khoản, các luồng đã đủ đích đăng tự bật và chuyển **Đã kết nối**.
+Sau khi xác nhận đã đăng nhập, các luồng đã đủ đích đăng tự bật và chuyển **Đã kết nối**.
 Bộ lọc phân biệt kết nối có thể đăng, đã đăng nhập nhưng chưa đủ cấu hình, đang kiểm tra,
 và cần thao tác. Có phiên đăng nhập không đồng nghĩa nền tảng đã cấp quyền đăng bài.
 Nhiều danh tính khác nhau trên cùng website vẫn cần các hồ sơ Chrome riêng để giữ đúng phiên.

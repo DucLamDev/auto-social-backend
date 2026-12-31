@@ -1,3 +1,6 @@
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { LoginResultDto } from './extension-login-check.controller';
 import { ExtensionLoginCheckService, loginSession } from './extension-login-check.service';
 
 describe('separate login methods', () => {
@@ -223,6 +226,12 @@ describe('automatic keep-alive runs', () => {
     expect(task?.auth).toMatchObject({ autoLogin: true });
   });
 
+  it('takes any signed-in account in an automatic run too, like a Test', async () => {
+    const { service } = claimSetup([queued('auto', 'keepalive')], false);
+    const task = await service.claim({ id: 'device', ownerId: 'owner' } as never);
+    expect(task).toMatchObject({ source: 'keepalive', auth: { acceptAnyAccount: true, sessionOnly: false } });
+  });
+
   it('drops a keep-alive run whose Chrome binding changed instead of reporting a failed sign-in', async () => {
     const moved = { ...queued('auto', 'keepalive'), account: { ...queued('auto', 'keepalive').account, settings: { ...settings, extensionSession: { ...settings.extensionSession, deviceId: 'other' } } } };
     const { service, tx } = claimSetup([moved], false);
@@ -255,5 +264,120 @@ describe('automatic keep-alive runs', () => {
     tx.extensionLoginCheck.create.mockClear();
     await expect(service.queue('owner', ['account'])).resolves.toMatchObject({ queued: 0 });
     expect(tx.extensionLoginCheck.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('any signed-in account counts as connected', () => {
+  const device = { id: 'device', ownerId: 'owner' } as never;
+  const session = { deviceId: 'device', expectedUsername: 'VPSTTT', loginUsername: 'owner@example.test', provider: 'password', origin: 'https://www.quora.com',
+    allowedOrigins: ['https://fr.quora.com'], profileUrl: 'https://fr.quora.com/profile/VPSTTT', autoLogin: true };
+  interface Other { name: string; username: string | null; settings: Record<string, unknown> }
+  function fixture({ others = [] as Other[], auth = {}, settings = {}, enabled = true } = {}) {
+    const account = { id: 'account', platformId: 'quora', enabled, platform: { slug: 'quora' },
+      settings: { delivery: 'extension', extensionLoginTarget: { url: 'https://www.quora.com/' }, extensionSetup: { status: 'READY' }, ...settings, extensionSession: { ...session, ...auth } } };
+    const tx = {
+      $queryRaw: jest.fn(),
+      extensionLoginCheck: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), create: jest.fn() },
+      platformAccount: { update: jest.fn(), findMany: jest.fn().mockResolvedValue(others) },
+    };
+    const prisma = { extensionLoginCheck: { findFirst: jest.fn().mockResolvedValue({ id: 'check', platformAccountId: 'account', method: 'configured', verifyOnly: true, account }) },
+      $transaction: jest.fn((fn: (client: typeof tx) => unknown) => Promise.resolve(fn(tx))) };
+    const updates = () => (tx.platformAccount.update.mock.calls as Array<[{ data: { username?: string; status?: string; settings?: { extensionSession?: Record<string, unknown> } } }]>).map(([call]) => call.data);
+    return { service: new ExtensionLoginCheckService(prisma as never, {} as never), tx, updates,
+      recorded: () => (tx.extensionLoginCheck.updateMany.mock.calls as Array<[{ data: { status: string; message: string; detectedUsername?: string } }]>)[0]![0].data };
+  }
+  const bob = { outcome: 'AUTHENTICATED', message: 'Đã xác nhận phiên đăng nhập.', otherAccount: true, detectedUsername: 'Tài-Khoản-Khác-12-1', detectedProfileUrl: 'https://www.quora.com/profile/T%C3%A0i-Kho%E1%BA%A3n-Kh%C3%A1c-12-1?ref=menu' };
+
+  it('takes over the account Chrome is signed in to: connected, and posts are checked against it', async () => {
+    const { service, updates, recorded } = fixture();
+    await expect(service.result(device, 'check', bob)).resolves.toEqual({ status: 'AUTHENTICATED' });
+    expect(updates()).toContainEqual(expect.objectContaining({ status: 'CONNECTED' }));
+    const taken = updates().find(data => data.settings);
+    expect(taken?.username).toBe('Tài-Khoản-Khác-12-1');
+    expect(taken?.settings?.extensionSession).toMatchObject({ expectedUsername: 'Tài-Khoản-Khác-12-1', profileUrl: 'https://www.quora.com/profile/T%C3%A0i-Kho%E1%BA%A3n-Kh%C3%A1c-12-1',
+      loginUsername: 'owner@example.test', discoverIdentity: false, sessionOnly: false });
+    expect(recorded().message).toBe('Đã đăng nhập bằng @Tài-Khoản-Khác-12-1 (trước đây mục này ghi @VPSTTT). Từ giờ bài của mục này đăng bằng @Tài-Khoản-Khác-12-1. Chưa kiểm tra quyền đăng bài.');
+  });
+
+  it('looks for another entry with that account only once it holds the owner lock', async () => {
+    const { service, tx } = fixture();
+    await service.result(device, 'check', bob);
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]!).toBeLessThan(tx.platformAccount.findMany.mock.invocationCallOrder[0]!);
+  });
+
+  it.each(['https://evil.test/profile/bob', 'http://www.quora.com/profile/bob', 'https://user:pass@www.quora.com/profile/bob', 'not a url', undefined])('keeps no profile page outside the site (%s)', async (detectedProfileUrl) => {
+    const { service, updates } = fixture();
+    await service.result(device, 'check', { ...bob, detectedProfileUrl });
+    expect(updates().find(data => data.settings)?.settings?.extensionSession?.profileUrl).toBe('');
+  });
+
+  it('still refuses an unexpected name that the extension did not vouch for (older versions)', async () => {
+    const { service, updates, recorded } = fixture();
+    await expect(service.result(device, 'check', { outcome: 'NEEDS_ACTION', message: 'Chrome đang đăng nhập tài khoản khác (@Vivaldi)', detectedUsername: 'Vivaldi' })).resolves.toEqual({ status: 'NEEDS_ACTION' });
+    expect(updates()).toEqual([expect.objectContaining({ status: 'RECONNECT_REQUIRED' })]);
+    expect(recorded().message).toContain('@Vivaldi');
+  });
+
+  it('does not connect a second entry to an account another active entry posts as', async () => {
+    const others = [{ name: 'Quora chính', username: '@tài-khoản-khác-12-1', settings: {} }];
+    const { service, tx, updates, recorded } = fixture({ others });
+    await expect(service.result(device, 'check', bob)).resolves.toEqual({ status: 'NEEDS_ACTION' });
+    expect(tx.platformAccount.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { ownerId: 'owner', platformId: 'quora', enabled: true, id: { not: 'account' } } }));
+    expect(updates()).toEqual([expect.objectContaining({ status: 'RECONNECT_REQUIRED' })]);
+    expect(recorded().message).toMatch(/“Quora chính” đang dùng.*đăng hai lần/);
+    expect(recorded().message.length).toBeLessThanOrEqual(500);
+  });
+
+  it('leaves the username of an account that posts through an API alone', async () => {
+    const { service, updates } = fixture({ settings: { delivery: 'api' } });
+    await service.result(device, 'check', bob);
+    expect(updates()).toHaveLength(1);
+    expect(updates()[0]).not.toHaveProperty('username');
+    expect(updates()[0]?.settings?.extensionSession).toMatchObject({ expectedUsername: 'Tài-Khoản-Khác-12-1' });
+  });
+
+  it('connects a session without a readable name, keeps the configured name and marks the entry', async () => {
+    const { service, updates, recorded } = fixture({ auth: { expectedUsername: '', profileUrl: '', discoverIdentity: true } });
+    await expect(service.result(device, 'check', { outcome: 'AUTHENTICATED', sessionOnly: true })).resolves.toEqual({ status: 'AUTHENTICATED' });
+    expect(updates()).toContainEqual(expect.objectContaining({ status: 'CONNECTED' }));
+    const marked = updates().find(data => data.settings);
+    expect(marked).not.toHaveProperty('username');
+    expect(marked?.settings?.extensionSession).toMatchObject({ sessionOnly: true, expectedUsername: '', discoverIdentity: true });
+    expect(recorded().message).toContain('trang không hiện tên tài khoản');
+  });
+
+  it('needs a name when another entry of the site is signed in on the same Chrome', async () => {
+    const other = (deviceId: string) => ({ name: 'Quora chính', username: 'someone', settings: { extensionLoginTarget: { url: 'https://fr.quora.com/' }, extensionSession: { ...session, deviceId, expectedUsername: 'someone' } } });
+    const same = fixture({ others: [other('device')] });
+    await expect(same.service.result(device, 'check', { outcome: 'AUTHENTICATED', sessionOnly: true })).resolves.toEqual({ status: 'NEEDS_ACTION' });
+    expect(same.recorded().message).toContain('“Quora chính”');
+    const elsewhere = fixture({ others: [other('another-chrome')] });
+    await expect(elsewhere.service.result(device, 'check', { outcome: 'AUTHENTICATED', sessionOnly: true })).resolves.toEqual({ status: 'AUTHENTICATED' });
+  });
+
+  it('goes back to checking the name once a check reads it', async () => {
+    const { service, updates } = fixture({ auth: { sessionOnly: true } });
+    await service.result(device, 'check', { outcome: 'AUTHENTICATED', detectedUsername: 'VPSTTT' });
+    expect(updates().find(data => data.settings)?.settings?.extensionSession).toMatchObject({ sessionOnly: false, expectedUsername: 'VPSTTT', profileUrl: session.profileUrl });
+  });
+
+  it('tells the extension in every check that any account will do, without storing it', async () => {
+    const settings = { extensionLoginTarget: { url: 'https://www.quora.com/', engine: 'quora' }, extensionSession: { ...session, sessionOnly: true } };
+    const check = { id: 'check', verifyOnly: false, method: 'configured', account: { id: 'account', name: 'Quora', settings, platform: { name: 'Quora' } } };
+    const tx = { $queryRaw: jest.fn(), extensionLoginCheck: { updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findMany: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([check]) } };
+    const service = new ExtensionLoginCheckService({ $transaction: jest.fn((fn: (client: typeof tx) => unknown) => fn(tx)) } as never, {} as never);
+    const task = await service.claim(device);
+    expect(task?.auth).toMatchObject({ acceptAnyAccount: true, sessionOnly: false, autoLogin: true, expectedUsername: 'VPSTTT' });
+    expect(settings.extensionSession).not.toHaveProperty('acceptAnyAccount');
+  });
+
+  it('accepts the new result fields and still refuses unknown ones', async () => {
+    const errors = (body: object) => validate(plainToInstance(LoginResultDto, body), { whitelist: true, forbidNonWhitelisted: true });
+    await expect(errors(bob)).resolves.toEqual([]);
+    await expect(errors({ outcome: 'AUTHENTICATED', sessionOnly: true })).resolves.toEqual([]);
+    await expect(errors({ outcome: 'AUTHENTICATED', otherAccount: 'yes' })).resolves.toHaveLength(1);
+    await expect(errors({ outcome: 'AUTHENTICATED', enabled: true })).resolves.toHaveLength(1);
   });
 });
